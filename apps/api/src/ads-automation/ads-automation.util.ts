@@ -5,8 +5,10 @@ export const AD_COPY_LIMITS = {
   headline: 30,
   description: 90,
   callout: 25,
-  sitelinkText: 20,
-  sitelinkDescription: 25,
+  /** Google Ads SitelinkAsset：链接文字最多 25 */
+  sitelinkText: 25,
+  /** Google Ads SitelinkAsset：说明行各最多 35 */
+  sitelinkDescription: 35,
   structuredValue: 20,
   headlineCount: { min: 3, max: 15, prefer: 15 },
   descriptionCount: { min: 2, max: 4, prefer: 4 },

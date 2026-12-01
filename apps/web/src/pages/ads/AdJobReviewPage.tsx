@@ -287,8 +287,9 @@ const SNIPPET_HEADERS = [
 const HEADLINE_MAX = 30;
 const DESC_MAX = 90;
 const CALLOUT_MAX = 25;
-const SITELINK_TEXT_MAX = 20;
-const SITELINK_DESC_MAX = 25;
+/** 与 Google Ads SitelinkAsset 一致：链接文字 25，说明行各 35 */
+const SITELINK_TEXT_MAX = 25;
+const SITELINK_DESC_MAX = 35;
 const SNIPPET_VALUE_MAX = 20;
 const BUSINESS_NAME_MAX = 25;
 

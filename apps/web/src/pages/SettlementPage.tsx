@@ -117,6 +117,29 @@ function pct(v: number) {
   return `${Number(v).toFixed(1)}%`;
 }
 
+const SORT_DIRS: ('descend' | 'ascend')[] = ['descend', 'ascend'];
+
+function sortByNum(pick: (r: SettlementRow) => number) {
+  return (a: SettlementRow, b: SettlementRow) => pick(a) - pick(b);
+}
+
+/** 结算率：有值以绿为主 */
+function settlementRateCell(rate: number) {
+  if (!(rate > 0)) return pct(rate);
+  return <Typography.Text style={{ color: '#3f8600' }}>{pct(rate)}</Typography.Text>;
+}
+
+/** 拒付率：≥25% 才标红，避免整列发红 */
+function rejectionRateCell(rate: number, rejectedCommission = 0) {
+  if (rate >= 25) {
+    return <Typography.Text type="danger">{pct(rate)}</Typography.Text>;
+  }
+  if (rejectedCommission > 0 && rate > 0) {
+    return pct(rate);
+  }
+  return pct(rate);
+}
+
 export default function SettlementPage() {
   const { user, isAdmin } = useAuth();
   const [searchParams] = useSearchParams();
@@ -266,11 +289,20 @@ export default function SettlementPage() {
   };
 
   const settlementColumns: ColumnsType<SettlementRow> = [
-    { title: '商家ID', dataIndex: 'merchantId', width: 100 },
+    {
+      title: '商家ID',
+      dataIndex: 'merchantId',
+      width: 100,
+      sorter: (a, b) => (a.merchantId || '').localeCompare(b.merchantId || ''),
+      sortDirections: SORT_DIRS,
+    },
     {
       title: '商家名',
       dataIndex: 'merchantName',
       ellipsis: true,
+      sorter: (a, b) =>
+        (a.merchantName || a.merchantId || '').localeCompare(b.merchantName || b.merchantId || ''),
+      sortDirections: SORT_DIRS,
       render: (name: string, r) => name || r.merchantId || '—',
     },
     {
@@ -278,6 +310,11 @@ export default function SettlementPage() {
       dataIndex: 'channelDisplayName',
       width: 160,
       ellipsis: true,
+      sorter: (a, b) =>
+        (a.channelDisplayName || a.affiliateAlias || '').localeCompare(
+          b.channelDisplayName || b.affiliateAlias || '',
+        ),
+      sortDirections: SORT_DIRS,
       render: (name: string, r) =>
         name ? (
           <span>
@@ -296,13 +333,24 @@ export default function SettlementPage() {
       title: '平台',
       dataIndex: 'platformName',
       width: 100,
+      sorter: (a, b) => (a.platformName || '').localeCompare(b.platformName || ''),
+      sortDirections: SORT_DIRS,
     },
-    { title: '订单数', dataIndex: 'orderCount', width: 80, align: 'right' },
+    {
+      title: '订单数',
+      dataIndex: 'orderCount',
+      width: 80,
+      align: 'right',
+      sorter: sortByNum((r) => r.orderCount),
+      sortDirections: SORT_DIRS,
+    },
     {
       title: '总佣金',
       dataIndex: 'totalCommission',
       width: 100,
       align: 'right',
+      sorter: sortByNum((r) => r.totalCommission),
+      sortDirections: SORT_DIRS,
       render: (v: number) => money(v),
     },
     {
@@ -310,13 +358,22 @@ export default function SettlementPage() {
       dataIndex: 'confirmedCommission',
       width: 100,
       align: 'right',
-      render: (v: number) => <Typography.Text type="success">{money(v)}</Typography.Text>,
+      sorter: sortByNum((r) => r.confirmedCommission),
+      sortDirections: SORT_DIRS,
+      render: (v: number) =>
+        v > 0 ? (
+          <Typography.Text style={{ color: '#3f8600' }}>{money(v)}</Typography.Text>
+        ) : (
+          '—'
+        ),
     },
     {
       title: '待确认',
       dataIndex: 'pendingCommission',
       width: 100,
       align: 'right',
+      sorter: sortByNum((r) => r.pendingCommission),
+      sortDirections: SORT_DIRS,
       render: (v: number) => (v > 0 ? money(v) : '—'),
     },
     {
@@ -324,6 +381,8 @@ export default function SettlementPage() {
       dataIndex: 'rejectedCommission',
       width: 100,
       align: 'right',
+      sorter: sortByNum((r) => r.rejectedCommission),
+      sortDirections: SORT_DIRS,
       render: (v: number) =>
         v > 0 ? <Typography.Text type="danger">{money(v)}</Typography.Text> : '—',
     },
@@ -332,19 +391,19 @@ export default function SettlementPage() {
       dataIndex: 'settlementRate',
       width: 88,
       align: 'right',
-      render: (v: number) => pct(v),
+      sorter: sortByNum((r) => r.settlementRate),
+      sortDirections: SORT_DIRS,
+      render: (v: number) => settlementRateCell(v),
     },
     {
       title: '拒付率',
       dataIndex: 'rejectionRate',
       width: 88,
       align: 'right',
-      render: (v: number, r) =>
-        v >= 25 || r.rejectedCommission > 0 ? (
-          <Typography.Text type={v >= 25 ? 'danger' : undefined}>{pct(v)}</Typography.Text>
-        ) : (
-          pct(v)
-        ),
+      sorter: sortByNum((r) => r.rejectionRate),
+      sortDirections: SORT_DIRS,
+      defaultSortOrder: undefined,
+      render: (v: number, r) => rejectionRateCell(v, r.rejectedCommission),
     },
   ];
 
@@ -703,10 +762,22 @@ export default function SettlementPage() {
             />
           </Col>
           <Col xs={12} sm={8} md={6} lg={4}>
-            <Statistic title="整体结算率" suffix="%" value={stats.settlementRate} precision={1} />
+            <Statistic
+              title="整体结算率"
+              suffix="%"
+              value={stats.settlementRate}
+              precision={1}
+              valueStyle={{ color: '#3f8600' }}
+            />
           </Col>
           <Col xs={12} sm={8} md={6} lg={4}>
-            <Statistic title="整体拒付率" suffix="%" value={stats.rejectionRate} precision={1} />
+            <Statistic
+              title="整体拒付率"
+              suffix="%"
+              value={stats.rejectionRate}
+              precision={1}
+              valueStyle={stats.rejectionRate >= 25 ? { color: '#cf1322' } : undefined}
+            />
           </Col>
         </Row>
 

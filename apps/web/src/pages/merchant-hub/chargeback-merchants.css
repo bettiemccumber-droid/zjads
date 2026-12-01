@@ -162,6 +162,11 @@
   color: var(--cb-muted);
 }
 
+.cb-money--ok {
+  color: #3f8600;
+  font-weight: 600;
+}
+
 .cb-money--danger {
   color: var(--cb-danger);
   font-weight: 600;

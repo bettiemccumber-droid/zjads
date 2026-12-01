@@ -84,7 +84,7 @@ function PlatformBadge({ platformCode }: { platformCode: string }) {
   return <span className={`cb-platform-badge ${cls}`}>{label}</span>;
 }
 
-/** 拒付率环形指示（竞品同款小圆环 + 红色百分比） */
+/** 拒付率环形指示（小圆环 + 红色百分比） */
 function RejectionRateCell({ rate }: { rate: number }) {
   const visual = Math.min(Math.max(rate, 0), 100);
   const deg = `${(visual / 100) * 360}deg`;
@@ -98,6 +98,41 @@ function RejectionRateCell({ rate }: { rate: number }) {
       <span className={`cb-rate-text${rate > 100 ? ' is-over' : ''}`}>{pct(rate)}</span>
     </span>
   );
+}
+
+function exportChargebackCsv(rows: SettlementRow[]) {
+  const headers = [
+    '平台',
+    'MID',
+    '商家名称',
+    '订单数',
+    '总佣金',
+    '已结算佣金',
+    '拒付金额',
+    '拒付率%',
+  ];
+  const lines = rows.map((r) =>
+    [
+      r.platformName || r.platformCode,
+      r.merchantId,
+      `"${(r.merchantName || '').replace(/"/g, '""')}"`,
+      r.orderCount,
+      r.totalCommission.toFixed(2),
+      r.confirmedCommission.toFixed(2),
+      r.rejectedCommission.toFixed(2),
+      r.rejectionRate.toFixed(2),
+    ].join(','),
+  );
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + [headers.join(','), ...lines].join('\n')], {
+    type: 'text/csv;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `拒付商家_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 /** 拒付分析 · 拒付商家 Tab */
@@ -344,13 +379,10 @@ export default function ChargebackMerchantsPage() {
       align: 'right',
       sorter: (a, b) => a.confirmedCommission - b.confirmedCommission,
       render: (v: number) => {
-        if (v === 0) {
-          return <span className="cb-money cb-money--muted">{money(0)}</span>;
+        if (v > 0) {
+          return <span className="cb-money cb-money--ok">{money(v)}</span>;
         }
-        if (v < 0) {
-          return <span className="cb-money cb-money--muted">{money(v)}</span>;
-        }
-        return <span className="cb-money">{money(v)}</span>;
+        return <span className="cb-money cb-money--muted">{money(v)}</span>;
       },
     },
     {
@@ -360,7 +392,12 @@ export default function ChargebackMerchantsPage() {
       align: 'right',
       defaultSortOrder: 'descend',
       sorter: (a, b) => a.rejectedCommission - b.rejectedCommission,
-      render: (v: number) => <span className="cb-money cb-money--danger">{money(v)}</span>,
+      render: (v: number) =>
+        v > 0 ? (
+          <span className="cb-money cb-money--danger">{money(v)}</span>
+        ) : (
+          <span className="cb-money cb-money--muted">{money(0)}</span>
+        ),
     },
     {
       title: '拒付率',
@@ -454,6 +491,15 @@ export default function ChargebackMerchantsPage() {
           <Button onClick={resetFilters}>重置</Button>
           <Button loading={loading} onClick={() => void loadData()}>
             刷新
+          </Button>
+          <Button
+            disabled={!filteredRows.length}
+            onClick={() => {
+              exportChargebackCsv(filteredRows);
+              message.success(`已导出 ${filteredRows.length} 条`);
+            }}
+          >
+            导出
           </Button>
         </div>
         <Typography.Paragraph className="chargeback-merchants__summary">

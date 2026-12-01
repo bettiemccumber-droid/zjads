@@ -220,10 +220,14 @@ function TabNote({ children }: { children: string }) {
 }
 
 /**
- * 结算百分比。偏低或有拒付时用红色。
+ * 结算百分比：默认绿色；拒付偏高时才标红（bad）。
  */
 function percentCell(rate: number, bad: boolean) {
-  return <span className={bad ? 'merchant-rate merchant-rate--bad' : 'merchant-rate'}>{rate.toFixed(2)}%</span>;
+  return (
+    <span className={bad ? 'merchant-rate merchant-rate--bad' : 'merchant-rate'}>
+      {rate.toFixed(2)}%
+    </span>
+  );
 }
 
 /**
@@ -248,9 +252,15 @@ function SettlementInsight({ rows, empty }: { rows: SettlementRow[]; empty: stri
           title: '结算率',
           dataIndex: 'settlementRate',
           width: 90,
-          render: (value: number, row: SettlementRow) => (row.totalCommission > 0 ? percentCell(value, value < 50) : blank()),
+          render: (value: number, row: SettlementRow) =>
+            row.totalCommission > 0 ? percentCell(value, false) : blank(),
         },
-        { title: '拒付率', dataIndex: 'rejectionRate', width: 90, render: (value: number) => percentCell(value, value > 0) },
+        {
+          title: '拒付率',
+          dataIndex: 'rejectionRate',
+          width: 90,
+          render: (value: number) => percentCell(value, value >= 25),
+        },
       ]}
     />
   );
@@ -911,7 +921,7 @@ export default function MyMerchantsPage() {
   const rejectionCell = (platformCode: string, mid: string) => {
     const rate = rejectionByKey.get(`${platformCode}:${mid}`);
     if (rate == null) return blank();
-    return percentCell(rate, rate > 0);
+    return percentCell(rate, rate >= 25);
   };
   const settlementByKey = useMemo(() => {
     const map = new Map<string, SettlementRow>();
@@ -928,7 +938,7 @@ export default function MyMerchantsPage() {
   const settlementCell = (platformCode: string, mid: string) => {
     const row = settlementByKey.get(`${platformCode}:${mid}`);
     if (!row || !(row.totalCommission > 0)) return blank();
-    return percentCell(row.settlementRate, row.settlementRate < 50);
+    return percentCell(row.settlementRate, false);
   };
   const advertiserByKey = useMemo(() => {
     const map = new Map<string, number>();

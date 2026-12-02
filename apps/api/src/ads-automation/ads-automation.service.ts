@@ -226,17 +226,62 @@ export class AdsAutomationService implements OnModuleInit {
   }
 
   /**
-   * 修改内容站的发布地址和密钥。密钥留空表示沿用原来的。
+   * 修改内容站名称、域名、发布地址和密钥。密钥留空表示沿用原来的。
    */
-  async updateSite(id: number, input: { publishUrl?: string; token?: string }) {
+  async updateSite(
+    id: number,
+    input: { name?: string; domain?: string; publishUrl?: string; token?: string },
+  ) {
     const row = await this.prisma.publishSite.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('内容站不存在');
-    const data: { publishUrl?: string; publishTokenEnc?: string } = {};
+    const data: {
+      name?: string;
+      domain?: string;
+      publishUrl?: string;
+      publishTokenEnc?: string;
+    } = {};
+    if (input.name != null) {
+      const trimmedName = input.name.trim();
+      if (!trimmedName) throw new BadRequestException('名称不能为空');
+      data.name = trimmedName;
+    }
+    if (input.domain != null) {
+      const normalized = normalizeSiteDomain(input.domain);
+      if (!normalized) throw new BadRequestException('域名不能为空');
+      if (normalized !== row.domain) {
+        const existing = await this.prisma.publishSite.findFirst({
+          where: { domain: normalized, NOT: { id } },
+        });
+        if (existing) throw new ConflictException('这个域名已经有内容站');
+      }
+      data.domain = normalized;
+    }
     if (input.publishUrl != null) data.publishUrl = normalizePublishUrl(input.publishUrl);
     const token = input.token?.trim();
     if (token) data.publishTokenEnc = this.encryptSiteToken(token);
     const updated = await this.prisma.publishSite.update({ where: { id }, data });
     return this.siteView(updated);
+  }
+
+  /**
+   * 删除内容站。已发文章仍挂着该站时禁止删；联盟账号上的绑定会自动清空。
+   */
+  async deleteSite(id: number) {
+    const row = await this.prisma.publishSite.findUnique({
+      where: { id },
+      include: { _count: { select: { articles: true, channelAccounts: true } } },
+    });
+    if (!row) throw new NotFoundException('内容站不存在');
+    if (row._count.articles > 0) {
+      throw new BadRequestException(
+        `这个内容站还有 ${row._count.articles} 篇文章，请先在文章管理里处理后再删`,
+      );
+    }
+    await this.prisma.publishSite.delete({ where: { id } });
+    return {
+      id,
+      unboundAccounts: row._count.channelAccounts,
+    };
   }
 
   /**

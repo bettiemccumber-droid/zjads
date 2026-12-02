@@ -493,12 +493,20 @@ export class AdsAutomationController {
   async updateSite(
     @CurrentUser() user: AuthUser,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: { publishUrl?: string; token?: string },
+    @Body() body: { name?: string; domain?: string; publishUrl?: string; token?: string },
   ) {
     if (user.role !== UserRole.ADMIN) {
       throw new ForbiddenException('只有管理员可以修改内容站');
     }
     return ok(await this.ads.updateSite(id, body), '内容站已更新');
+  }
+
+  @Delete('publish-sites/:id')
+  async deleteSite(@CurrentUser() user: AuthUser, @Param('id', ParseIntPipe) id: number) {
+    if (user.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('只有管理员可以删除内容站');
+    }
+    return ok(await this.ads.deleteSite(id), '内容站已删除');
   }
 
   @Get('payment-methods')

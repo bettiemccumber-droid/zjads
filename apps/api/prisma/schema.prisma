@@ -621,6 +621,8 @@ model Article {
   merchantUrl       String   @map("merchant_url") @db.VarChar(2048)
   articleUrl        String   @default("") @map("article_url") @db.VarChar(2048)
   publishStatus     String   @default("pending_site") @map("publish_status") @db.VarChar(32)
+  /** 展示/排序用的发布日期；可改，并尽量同步到内容站。 */
+  publishedAt       DateTime @default(now()) @map("published_at")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -628,6 +630,7 @@ model Article {
   job  AdJob       @relation(fields: [adJobId], references: [id], onDelete: Cascade)
 
   @@index([ownerUserId])
+  @@index([publishedAt])
   @@map("articles")
 }
 

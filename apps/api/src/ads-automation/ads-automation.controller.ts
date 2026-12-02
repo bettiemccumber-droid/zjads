@@ -702,6 +702,23 @@ export class AdsAutomationController {
     return ok(await this.ads.publishArticle(user.id, id), '已提交到内容站');
   }
 
+  @Patch('articles/:id')
+  async updateArticle(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { publishedAt?: string },
+  ) {
+    this.assertWriter(user);
+    if (!body?.publishedAt) {
+      throw new BadRequestException('请填写发布日期');
+    }
+    const row = await this.ads.updateArticlePublishedAt(user.id, id, body.publishedAt);
+    return ok(
+      row,
+      row.siteSynced ? '发布日期已更新并同步到内容站' : '发布日期已更新',
+    );
+  }
+
   @Delete('articles/:id')
   async deleteArticle(@CurrentUser() user: AuthUser, @Param('id', ParseIntPipe) id: number) {
     this.assertWriter(user);

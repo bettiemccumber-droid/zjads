@@ -69,6 +69,8 @@ interface SitePublishInput {
   merchantName: string;
   image?: string;
   images?: string[];
+  /** 内容站展示用的发布时间 */
+  publishedAt?: Date | string;
 }
 
 /**
@@ -89,6 +91,7 @@ export class ArticlePublisher {
     const bodyHtml = input.bodyHtml.trim();
     if (!title || !bodyHtml) throw new BadRequestException('文章标题和正文不能为空');
 
+    const publishedAt = toPublishedAtPayload_(input.publishedAt);
     const payload = {
       title,
       bodyHtml,
@@ -100,6 +103,13 @@ export class ArticlePublisher {
       images: (input.images ?? []).filter((url) => /^https?:\/\//i.test(url)).slice(0, 5),
       category: 'Product Review',
       author: 'Alex Jius',
+      ...(publishedAt
+        ? {
+            publishedAt: publishedAt.iso,
+            date: publishedAt.date,
+            createdAt: publishedAt.iso,
+          }
+        : {}),
     };
 
     const maxAttempts = 3;
@@ -131,11 +141,7 @@ export class ArticlePublisher {
       }
       break;
     }
-    throw new BadRequestException(
-      isTransientBlobConflict_(lastDetail)
-        ? `内容站存储冲突（可再点一次发布）：${lastDetail}`
-        : `内容站拒绝了这篇文章：${lastDetail}`,
-    );
+    throw new BadRequestException(formatPublishFailure_(lastDetail));
   }
 
   /**
@@ -163,6 +169,52 @@ export class ArticlePublisher {
       const detail = publishErrorText(response.data);
       throw new BadRequestException(detail ? `内容站没能删除这篇文章：${detail}` : `内容站没能删除这篇文章（${response.status}）`);
     }
+  }
+
+  /**
+   * 改内容站文章的发布日期。404 / 405 视为站点还不支持改日期。
+   */
+  async updatePublishedAt(input: {
+    publishUrl: string;
+    token: string;
+    articleUrl: string;
+    publishedAt: Date;
+  }): Promise<{ synced: boolean; detail: string }> {
+    const publishUrl = input.publishUrl.trim().replace(/\/$/, '');
+    const token = input.token.trim();
+    const slug = slugFromArticleUrl(input.articleUrl);
+    if (!publishUrl || !token || !slug) {
+      return { synced: false, detail: '内容站接口未配置或没有文章地址' };
+    }
+    const publishedAt = toPublishedAtPayload_(input.publishedAt);
+    if (!publishedAt) return { synced: false, detail: '发布日期无效' };
+    const payload = {
+      publishedAt: publishedAt.iso,
+      date: publishedAt.date,
+      createdAt: publishedAt.iso,
+    };
+    let response;
+    try {
+      response = await axios.patch(`${publishUrl}/${encodeURIComponent(slug)}`, payload, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 20000,
+        validateStatus: () => true,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '内容站没有响应';
+      throw new BadRequestException(`内容站没有响应：${message}`);
+    }
+    if (response.status === 404 || response.status === 405) {
+      return { synced: false, detail: `内容站暂不支持改日期（HTTP ${response.status}）` };
+    }
+    if (response.status < 200 || response.status >= 300) {
+      const detail = publishErrorText(response.data) || `HTTP ${response.status}`;
+      throw new BadRequestException(formatPublishFailure_(detail));
+    }
+    return { synced: true, detail: '' };
   }
 }
 
@@ -422,7 +474,7 @@ export class AdsAutomationService implements OnModuleInit {
   async listArticles(ownerUserId: number) {
     const rows = await this.prisma.article.findMany({
       where: { ownerUserId },
-      orderBy: { id: 'desc' },
+      orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
       include: { site: true },
     });
     return rows.map((row) => ({
@@ -434,8 +486,52 @@ export class AdsAutomationService implements OnModuleInit {
       publishStatus: row.publishStatus,
       siteName: row.site.name,
       siteDomain: row.site.domain,
-      createdAt: row.createdAt,
+      publishedAt: row.publishedAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
     }));
+  }
+
+  /**
+   * 修改文章发布日期；已发到内容站的会尽量 PATCH 同步。
+   */
+  async updateArticlePublishedAt(ownerUserId: number, id: number, publishedAtRaw: string) {
+    const publishedAt = parsePublishedAtInput_(publishedAtRaw);
+    if (!publishedAt) throw new BadRequestException('请填写有效的发布日期');
+    const row = await this.prisma.article.findFirst({
+      where: { id, ownerUserId },
+      include: { site: true },
+    });
+    if (!row) throw new NotFoundException('文章不存在');
+
+    let siteSync: { synced: boolean; detail: string } = { synced: false, detail: '' };
+    if (row.articleUrl && row.site.publishUrl && row.site.publishTokenEnc) {
+      siteSync = await this.articles.updatePublishedAt({
+        publishUrl: row.site.publishUrl,
+        token: this.readSiteToken(row.site.publishTokenEnc),
+        articleUrl: row.articleUrl,
+        publishedAt,
+      });
+    }
+
+    const updated = await this.prisma.article.update({
+      where: { id: row.id },
+      data: { publishedAt },
+      include: { site: true },
+    });
+    return {
+      id: updated.id,
+      title: updated.title,
+      articleUrl: updated.articleUrl,
+      merchantUrl: updated.merchantUrl,
+      trackUrl: updated.trackUrl,
+      publishStatus: updated.publishStatus,
+      siteName: updated.site.name,
+      siteDomain: updated.site.domain,
+      publishedAt: updated.publishedAt.toISOString(),
+      createdAt: updated.createdAt.toISOString(),
+      siteSynced: siteSync.synced,
+      siteSyncDetail: siteSync.detail,
+    };
   }
 
   /**
@@ -453,6 +549,7 @@ export class AdsAutomationService implements OnModuleInit {
       trackUrl: row.trackUrl,
       merchantUrl: row.merchantUrl,
       merchantName: row.title,
+      publishedAt: row.publishedAt,
     });
     const articleUrl = published.articleUrl.trim();
     const updated = await this.prisma.article.update({
@@ -470,6 +567,7 @@ export class AdsAutomationService implements OnModuleInit {
       publishStatus: updated.publishStatus,
       siteName: updated.site.name,
       siteDomain: updated.site.domain,
+      publishedAt: updated.publishedAt.toISOString(),
       accepted: Boolean(articleUrl),
     };
   }
@@ -737,6 +835,7 @@ export class AdsAutomationService implements OnModuleInit {
       || firstHttpsImageFromHtml(body)
       || httpsBodyImages[0]
       || '';
+    const publishedAt = new Date();
     const published = await this.publishToSite(prepared.account.site, {
       title: prepared.sample.title,
       bodyHtml: body,
@@ -745,6 +844,7 @@ export class AdsAutomationService implements OnModuleInit {
       merchantName: prepared.name,
       image: cover,
       images: httpsBodyImages,
+      publishedAt,
     });
     const articleUrl = published.articleUrl.trim();
     const article = await this.prisma.$transaction(async (tx) => {
@@ -780,6 +880,7 @@ export class AdsAutomationService implements OnModuleInit {
           merchantUrl: prepared.merchantUrl,
           articleUrl,
           publishStatus: articleUrl ? 'published' : 'pending_site',
+          publishedAt,
         },
         include: { site: true },
       });
@@ -793,6 +894,7 @@ export class AdsAutomationService implements OnModuleInit {
       trackUrl: article.trackUrl,
       articleUrl: article.articleUrl,
       publishStatus: article.publishStatus,
+      publishedAt: article.publishedAt.toISOString(),
       siteName: article.site.name,
       siteDomain: article.site.domain,
       accepted: Boolean(articleUrl),
@@ -2427,6 +2529,7 @@ export class AdsAutomationService implements OnModuleInit {
       merchantName: string;
       image?: string;
       images?: string[];
+      publishedAt?: Date | string;
     },
   ) {
     return this.articles.publish({
@@ -2439,6 +2542,7 @@ export class AdsAutomationService implements OnModuleInit {
       merchantName: article.merchantName,
       image: article.image,
       images: article.images,
+      publishedAt: article.publishedAt,
     });
   }
 
@@ -3293,11 +3397,47 @@ function readPublishedUrl(data: unknown): string {
 }
 
 /**
+ * 规范化发给内容站的发布日期。
+ */
+function toPublishedAtPayload_(value?: Date | string): { iso: string; date: string } | null {
+  if (value == null || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return {
+    iso: date.toISOString(),
+    date: date.toISOString().slice(0, 10),
+  };
+}
+
+/**
+ * 解析员工填写的发布日期。
+ */
+function parsePublishedAtInput_(raw: string): Date | null {
+  const text = (raw ?? '').trim();
+  if (!text) return null;
+  // 仅日期时按本地正午，避免时区把日期拨到前一天
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const local = new Date(`${text}T12:00:00`);
+    return Number.isNaN(local.getTime()) ? null : local;
+  }
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
  * 把内容站的错误收成一句能看的话，不带请求密钥。
  */
 function publishErrorText(data: unknown): string {
   if (!data) return '';
-  if (typeof data === 'string') return data.slice(0, 200);
+  if (typeof data === 'string') {
+    if (/<!DOCTYPE html|<html[\s>]/i.test(data)) {
+      if (/Security Checkpoint|vercel/i.test(data)) {
+        return 'Vercel 安全验证页（接口被防火墙/Bot 防护拦住了）';
+      }
+      return '返回了网页 HTML，不是发布接口（请核对发布地址是否为 /api/posts）';
+    }
+    return data.slice(0, 200);
+  }
   if (typeof data === 'object' && data) {
     const record = data as { message?: unknown; error?: unknown };
     const message = record.message ?? record.error;
@@ -3305,6 +3445,22 @@ function publishErrorText(data: unknown): string {
     if (Array.isArray(message)) return message.map((item) => String(item)).join('；').slice(0, 200);
   }
   return '';
+}
+
+/**
+ * 发布失败时的对外文案。
+ */
+function formatPublishFailure_(detail: string): string {
+  if (isTransientBlobConflict_(detail)) {
+    return `内容站存储冲突（可再点一次发布）：${detail}`;
+  }
+  if (/安全验证|防火墙|Bot/i.test(detail)) {
+    return `内容站接口被拦截：${detail}。请在 Vercel Firewall 对 /api/posts 放行，或关闭 Attack Challenge。`;
+  }
+  if (/网页 HTML|发布地址/i.test(detail)) {
+    return `内容站发布地址不对：${detail}`;
+  }
+  return `内容站拒绝了这篇文章：${detail}`;
 }
 
 /** Vercel Blob 条件写冲突，重试往往能过 */

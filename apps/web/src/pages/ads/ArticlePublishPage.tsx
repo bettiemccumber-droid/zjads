@@ -116,7 +116,7 @@ const COUNTRY_ZH: Record<string, string> = {
   VN: '越南',
 };
 
-const COUNTRY_SET = new Set(AD_COUNTRY_OPTIONS.map((item) => item.value));
+const COUNTRY_SET: Set<string> = new Set(AD_COUNTRY_OPTIONS.map((item) => item.value));
 
 const COUNTRIES = AD_COUNTRY_OPTIONS.map((item) => ({
   value: item.value,

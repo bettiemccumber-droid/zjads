@@ -3,6 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Divider, Form, Input, Result, Select, Space, Spin, Steps, Tag, Typography, message } from 'antd';
 import { CheckCircleFilled, FileTextOutlined, LinkOutlined, UserOutlined, WarningOutlined } from '@ant-design/icons';
 import { api, type ApiResult } from '../../api/client';
+import { parseCampaignName, platformCodeFromAlias } from '../../utils/campaign-name.util';
+import { AD_COUNTRY_OPTIONS } from './ad-geo-language-options';
 import PersonaLibraryModal from './PersonaLibraryModal';
 import './ArticlePublishPage.css';
 
@@ -10,6 +12,7 @@ interface ChannelAccount {
   id: number;
   displayName: string;
   platformCode: string;
+  affiliateAlias?: string;
   siteId?: number | null;
   siteName?: string | null;
   siteDomain?: string | null;
@@ -71,22 +74,146 @@ interface PublishForm {
   name?: string;
   mid?: string;
   countryCode?: string;
+  /** 选填：粘贴广告系列名，用于自动关联平台账号 / 国家 / MID */
+  campaignName?: string;
 }
 
 const STEPS = ['选择商家', '确认国家', '爬取数据', '确认图片', '预览文章', '发布'];
 
-const COUNTRIES = [
-  { value: 'US', label: 'US - 美国' },
-  { value: 'GB', label: 'GB - 英国' },
-  { value: 'CA', label: 'CA - 加拿大' },
-  { value: 'AU', label: 'AU - 澳大利亚' },
-  { value: 'DE', label: 'DE - 德国' },
-  { value: 'FR', label: 'FR - 法国' },
-  { value: 'JP', label: 'JP - 日本' },
-  { value: 'HK', label: 'HK - 香港' },
-  { value: 'SG', label: 'SG - 新加坡' },
-  { value: 'CN', label: 'CN - 中国' },
-];
+/** 常用国家中文名；其余沿用全球英文列表，可搜索代码/英文名 */
+const COUNTRY_ZH: Record<string, string> = {
+  US: '美国',
+  GB: '英国',
+  CA: '加拿大',
+  AU: '澳大利亚',
+  DE: '德国',
+  FR: '法国',
+  BE: '比利时',
+  NL: '荷兰',
+  AT: '奥地利',
+  CH: '瑞士',
+  IT: '意大利',
+  ES: '西班牙',
+  PT: '葡萄牙',
+  IE: '爱尔兰',
+  SE: '瑞典',
+  NO: '挪威',
+  DK: '丹麦',
+  FI: '芬兰',
+  PL: '波兰',
+  JP: '日本',
+  KR: '韩国',
+  HK: '香港',
+  SG: '新加坡',
+  CN: '中国',
+  TW: '台湾',
+  MX: '墨西哥',
+  BR: '巴西',
+  NZ: '新西兰',
+  IN: '印度',
+  MY: '马来西亚',
+  TH: '泰国',
+  VN: '越南',
+};
+
+const COUNTRY_SET = new Set(AD_COUNTRY_OPTIONS.map((item) => item.value));
+
+const COUNTRIES = AD_COUNTRY_OPTIONS.map((item) => ({
+  value: item.value,
+  label: COUNTRY_ZH[item.value] ? `${item.value} - ${COUNTRY_ZH[item.value]}` : item.label,
+}));
+
+/**
+ * 按系列名里的联盟序号匹配账号：先精确 alias，再同平台仅一个账号时兜底。
+ */
+function matchAccountByAlias(accounts: ChannelAccount[], alias: string): ChannelAccount | undefined {
+  const key = alias.trim().toLowerCase();
+  if (!key) return undefined;
+  const exact = accounts.find((item) => (item.affiliateAlias || '').toLowerCase() === key);
+  if (exact) return exact;
+  const code = platformCodeFromAlias(key);
+  if (!code) return undefined;
+  const matched = accounts.filter((item) => item.platformCode === code);
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
+/**
+ * 从商家 URL 推断目标国家：路径 locale（如 /fr_BE/）优先，其次 ccTLD。
+ * .com/.net/.org 等通用域不强制，返回 null。
+ */
+function inferCountryFromUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    const path = url.pathname.toLowerCase();
+
+    const locale = path.match(/\/([a-z]{2})[_-]([a-z]{2})(?:\/|$)/i);
+    if (locale) {
+      const country = locale[2].toUpperCase();
+      if (COUNTRY_SET.has(country)) return country;
+    }
+
+    const parts = host.split('.').filter(Boolean);
+    if (parts.length >= 2) {
+      const dual = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+      const dualMap: Record<string, string> = {
+        'co.uk': 'GB',
+        'org.uk': 'GB',
+        'com.au': 'AU',
+        'com.br': 'BR',
+        'co.jp': 'JP',
+        'co.kr': 'KR',
+        'com.hk': 'HK',
+        'com.sg': 'SG',
+        'co.nz': 'NZ',
+        'com.mx': 'MX',
+        'com.tw': 'TW',
+      };
+      if (dualMap[dual] && COUNTRY_SET.has(dualMap[dual])) return dualMap[dual];
+    }
+
+    const tld = parts[parts.length - 1] || '';
+    const tldMap: Record<string, string> = {
+      uk: 'GB',
+      gb: 'GB',
+      us: 'US',
+      de: 'DE',
+      fr: 'FR',
+      be: 'BE',
+      nl: 'NL',
+      it: 'IT',
+      es: 'ES',
+      at: 'AT',
+      ch: 'CH',
+      se: 'SE',
+      no: 'NO',
+      dk: 'DK',
+      fi: 'FI',
+      pl: 'PL',
+      ie: 'IE',
+      pt: 'PT',
+      au: 'AU',
+      ca: 'CA',
+      jp: 'JP',
+      kr: 'KR',
+      cn: 'CN',
+      hk: 'HK',
+      sg: 'SG',
+      nz: 'NZ',
+      mx: 'MX',
+      br: 'BR',
+      in: 'IN',
+      tw: 'TW',
+      my: 'MY',
+      th: 'TH',
+      vn: 'VN',
+    };
+    if (tldMap[tld] && COUNTRY_SET.has(tldMap[tld])) return tldMap[tld];
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 interface CrawledImage {
   url: string;
@@ -327,10 +454,71 @@ export default function ArticlePublishPage() {
     void api.get<ApiResult<Array<{ platformCode: string; accounts: ChannelAccount[] }>>>('/channel-accounts/by-platform')
       .then((res) => {
         if (!res.data.success) return;
-        setAccounts(res.data.data.flatMap((group) => group.accounts.map((item) => ({ ...item, platformCode: group.platformCode }))));
+        setAccounts(
+          res.data.data.flatMap((group) =>
+            group.accounts.map((item) => ({ ...item, platformCode: group.platformCode })),
+          ),
+        );
       })
       .catch(() => message.error('加载联盟账号失败'));
   }, []);
+
+  /**
+   * 用广告系列名自动填平台账号、国家、MID、商家名。
+   * 格式：编号-联盟序号-商家-国家-日期-商家ID，如 000-bsh5-xxx-US-0312-12345。
+   */
+  const applyFromCampaignName = (raw: string, opts?: { silent?: boolean }) => {
+    if (picked) return;
+    const value = raw.trim();
+    if (!value || !value.includes('-')) return;
+    const parsed = parseCampaignName(value);
+    if (!parsed.affiliateAlias && !parsed.countryCode && !parsed.merchantId) return;
+
+    const patch: Partial<PublishForm> = { campaignName: value };
+    const tips: string[] = [];
+
+    if (parsed.countryCode && COUNTRY_SET.has(parsed.countryCode)) {
+      patch.countryCode = parsed.countryCode;
+      tips.push(`国家 ${parsed.countryCode}`);
+    }
+    if (parsed.merchantId) {
+      patch.mid = parsed.merchantId;
+      tips.push(`MID ${parsed.merchantId}`);
+    }
+    if (parsed.merchantName && !form.getFieldValue('name')) {
+      patch.name = parsed.merchantName;
+    }
+    if (parsed.affiliateAlias) {
+      const matched = matchAccountByAlias(accounts, parsed.affiliateAlias);
+      if (matched) {
+        patch.channelAccountId = matched.id;
+        tips.push(`账号 ${matched.displayName}`);
+      } else if (!opts?.silent) {
+        message.warning(`系列名里的联盟序号 ${parsed.affiliateAlias} 没对上账号，请手选平台账号`);
+      }
+    }
+
+    form.setFieldsValue(patch);
+    if (!opts?.silent && tips.length) {
+      message.success(`已按系列名匹配：${tips.join('、')}`);
+    }
+  };
+
+  /** 只有一个联盟账号时自动选中；账号晚到时再按系列名补一次 */
+  useEffect(() => {
+    if (picked) return;
+    if (!accounts.length) return;
+    const campaignName = (form.getFieldValue('campaignName') as string | undefined)?.trim();
+    if (campaignName) {
+      if (!form.getFieldValue('channelAccountId')) {
+        applyFromCampaignName(campaignName, { silent: true });
+      }
+      return;
+    }
+    if (accounts.length !== 1) return;
+    if (form.getFieldValue('channelAccountId')) return;
+    form.setFieldsValue({ channelAccountId: accounts[0].id });
+  }, [accounts, picked, form]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -512,21 +700,77 @@ export default function ArticlePublishPage() {
             </Typography.Paragraph>
             <div style={picked ? { opacity: 0.55, pointerEvents: 'none' } : undefined}>
             <Form.Item
+              name="campaignName"
+              label="广告系列名（选填）"
+              extra={!picked ? '粘贴系列名可自动匹配平台账号、国家、MID；格式如 000-bsh5-品牌-US-0312-12345' : undefined}
+            >
+              <Input
+                placeholder="000-bsh5-Brand-US-0312-12345"
+                disabled={Boolean(picked)}
+                allowClear
+                onBlur={(event) => applyFromCampaignName(event.target.value)}
+                onPressEnter={(event) => {
+                  event.preventDefault();
+                  applyFromCampaignName((event.target as HTMLInputElement).value);
+                }}
+              />
+            </Form.Item>
+            <Form.Item
               name="merchantUrl"
               label="商家 URL"
               rules={picked ? [] : [{ required: true, message: '请填写商家网址' }, { pattern: /^https?:\/\//i, message: '需要以 http 或 https 开头' }]}
+              extra={!picked ? '填写后会按域名/路径尽量自动匹配目标国家；有系列名时以系列名为准' : undefined}
             >
-              <Input placeholder="https://shop.example.com/" disabled={Boolean(picked)} />
+              <Input
+                placeholder="https://shop.example.com/"
+                disabled={Boolean(picked)}
+                onChange={(event) => {
+                  if (picked) return;
+                  // 已用系列名填过国家时，不再被通用 .com 推断覆盖
+                  if (form.getFieldValue('campaignName')?.trim()) return;
+                  const nextUrl = event.target.value;
+                  const inferred = inferCountryFromUrl(nextUrl);
+                  if (!inferred) return;
+                  form.setFieldsValue({ countryCode: inferred });
+                }}
+                onBlur={(event) => {
+                  if (picked) return;
+                  const nextUrl = event.target.value.trim();
+                  if (!/^https?:\/\//i.test(nextUrl)) return;
+                  try {
+                    const host = new URL(nextUrl).hostname.replace(/^www\./i, '');
+                    const nameHint = form.getFieldValue('name');
+                    if (!nameHint) {
+                      form.setFieldsValue({ name: host });
+                    }
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+              />
             </Form.Item>
             <Form.Item name="channelAccountId" label="平台账号" rules={picked ? [] : [{ required: true, message: '请选择联盟账号' }]}>
               <Select
                 disabled={Boolean(picked)}
+                showSearch
+                optionFilterProp="label"
                 placeholder="选择用于跟踪链接的联盟账号"
-                options={accounts.map((item) => ({ value: item.id, label: `${item.displayName} / ${item.platformCode}` }))}
+                options={accounts.map((item) => ({
+                  value: item.id,
+                  label: item.affiliateAlias
+                    ? `${item.displayName} / ${item.platformCode} (${item.affiliateAlias})`
+                    : `${item.displayName} / ${item.platformCode}`,
+                }))}
               />
             </Form.Item>
             <Form.Item name="countryCode" label="目标国家" rules={[{ required: true, message: '请选择国家' }]}>
-              <Select showSearch optionFilterProp="label" options={COUNTRIES} disabled={Boolean(picked)} />
+              <Select
+                showSearch
+                optionFilterProp="label"
+                options={COUNTRIES}
+                disabled={Boolean(picked)}
+                placeholder="可搜索国家代码或名称"
+              />
             </Form.Item>
             <Form.Item label="发布站点">
               <Select

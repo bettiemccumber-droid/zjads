@@ -3163,10 +3163,11 @@ function sortAdvertisedCampaigns(rows: AdvertisedCampaignRow[]): AdvertisedCampa
  * 系列名第三段是商家，第四段是国家。编号-联盟序号-商家-国家-日期-商家ID。
  */
 function campaignMerchantParts(campaignName: string): { name: string; countryCode: string } {
-  const parts = campaignName.split('-').map((part) => part.trim()).filter(Boolean);
-  const name = parts.length >= 3 ? parts[2] : '';
-  const countryCode = parts.length >= 4 && /^[A-Za-z]{2}$/.test(parts[3]) ? parts[3].toUpperCase() : 'US';
-  return { name, countryCode };
+  const parsed = parseCampaignName(campaignName);
+  return {
+    name: parsed.merchantName,
+    countryCode: parsed.countryCode || 'US',
+  };
 }
 
 /**

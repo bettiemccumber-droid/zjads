@@ -20,6 +20,7 @@ import {
 } from '../collectors/linkbux-payments.util';
 import {
   fetchRewardooPayments,
+  inferRewardooAvailableBalance,
   isRewardooActualStatus,
   isRewardooReceivableStatus,
   parseRewardooPaidDate,
@@ -534,37 +535,18 @@ export class CommissionPayoutService {
       const rows = await fetchRewardooPayments(token, rangeBegin, today);
       const payments: CommissionPayoutPaymentLine[] = [];
       let paymentInProgressUsd = 0;
-      let availableToWithdrawUsd: number | null = null;
+      /** 官方无 Available 字段；用最新一行 account_balance（提现后余额）近似 */
+      const availableToWithdrawUsd = inferRewardooAvailableBalance(rows);
 
       for (const row of rows) {
         const status = String(row.status ?? '').trim();
         const amount = parseRewardooPaymentAmount(row);
 
-        /**
-         * 可提现只取顶栏/汇总行，不用带 withdrawal_id 的明细上的 account_balance
-         *（明细余额常是历史残留，会对不齐 Available to Withdraw）。
-         */
-        if (
-          (status === 'available_card' || row.withdrawal_id == null) &&
-          !isRewardooActualStatus(status) &&
-          !isRewardooReceivableStatus(status)
-        ) {
-          const balance = Number(String(row.account_balance ?? '').replace(/,/g, ''));
-          if (Number.isFinite(balance) && balance > 0) {
-            availableToWithdrawUsd =
-              availableToWithdrawUsd == null
-                ? roundMoney(balance)
-                : Math.max(availableToWithdrawUsd, roundMoney(balance));
-          }
-          if (status === 'available_card') continue;
-        }
+        if (status === 'available_card') continue;
 
         if (amount <= 0 && !isRewardooReceivableStatus(status)) continue;
 
-        if (
-          isRewardooReceivableStatus(status) ||
-          (!parseRewardooPaidDate(row) && amount > 0 && !isRewardooActualStatus(status))
-        ) {
+        if (isRewardooReceivableStatus(status)) {
           paymentInProgressUsd += amount > 0 ? amount : 0;
           continue;
         }
@@ -614,19 +596,20 @@ export class CommissionPayoutService {
     amount: number,
   ): CommissionPayoutPaymentLine {
     const paymentId =
-      row.payment_id != null && String(row.payment_id).trim()
-        ? String(row.payment_id).trim()
-        : row.withdrawal_id != null
-          ? String(row.withdrawal_id)
+      row.withdrawal_id != null
+        ? String(row.withdrawal_id)
+        : row.payment_id != null
+          ? String(row.payment_id)
           : '';
-    const typeRaw = String(row.payment_type ?? row.bank_name ?? '').trim();
     return {
       paymentId,
+      /** withdrawn 时 update_time ≈ 后台 Paid Date（官方 API 无 paid_date） */
       paidDate: parseRewardooPaidDate(row),
+      /** withdrawal_time = Request Date */
       requestDate: parseRewardooRequestDate(row),
       amountUsd: roundMoney(amount),
       status: String(row.status ?? '').trim() || '—',
-      type: typeRaw || (row.payment_details || row.withdrawal_account ? 'Bank Wire' : '—'),
+      type: row.withdrawal_account || row.bank_name ? 'Bank Wire' : '—',
     };
   }
 

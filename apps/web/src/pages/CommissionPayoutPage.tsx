@@ -75,6 +75,20 @@ interface EmployeeOption {
   username: string;
 }
 
+interface SyncAllResult {
+  platforms: Array<{
+    platform: string;
+    platformName: string;
+    ok: boolean;
+    accountCount: number;
+    paymentCount: number;
+    error?: string;
+  }>;
+  okCount: number;
+  failCount: number;
+  current: PayoutOverview;
+}
+
 function fmtUsd(v: number | null | undefined) {
   if (v == null || !Number.isFinite(v)) return '—';
   return `$${Number(v).toFixed(2)}`;
@@ -176,6 +190,41 @@ export default function CommissionPayoutPage() {
     }
   }, [buildParams]);
 
+  const syncAll = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const { data: res } = await api.post<ApiResult<SyncAllResult>>(
+        '/reports/commission-payout/sync-all',
+        null,
+        { params: buildParams(), timeout: 900_000 },
+      );
+      if (!res.success) {
+        message.error(res.message || '全平台同步失败');
+        return;
+      }
+      setData(res.data.current);
+      if (res.data.failCount === 0) {
+        message.success(`全平台同步完成（${res.data.okCount} 个平台）`);
+      } else {
+        const failed = res.data.platforms
+          .filter((p) => !p.ok)
+          .map((p) => p.platformName)
+          .join('、');
+        message.warning(
+          `全平台同步结束：成功 ${res.data.okCount}，失败 ${res.data.failCount}（${failed}）`,
+        );
+      }
+    } catch (error) {
+      const raw =
+        typeof error === 'object' && error && 'response' in error
+          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+          : undefined;
+      message.error(typeof raw === 'string' && raw ? raw : '全平台同步失败');
+    } finally {
+      setSyncing(false);
+    }
+  }, [buildParams]);
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -257,7 +306,15 @@ export default function CommissionPayoutPage() {
               disabled={loading}
               onClick={() => void sync()}
             >
-              同步联盟
+              同步当前
+            </Button>
+            <Button
+              icon={<CloudSyncOutlined />}
+              loading={syncing}
+              disabled={loading}
+              onClick={() => void syncAll()}
+            >
+              全平台同步
             </Button>
           </Space>
         </div>

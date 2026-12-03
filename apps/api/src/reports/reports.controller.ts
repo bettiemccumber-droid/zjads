@@ -234,6 +234,20 @@ export class ReportsController {
     return ok(await this.commissionPayout.sync(user, platform, month, queryUserId));
   }
 
+  /**
+   * 全平台依次同步打款缓存（更慢）。query.platform 用于返回当前选中平台概览。
+   */
+  @Post('commission-payout/sync-all')
+  async commissionPayoutSyncAll(
+    @CurrentUser() user: AuthUser,
+    @Query() q: CommissionPayoutQuery,
+  ) {
+    const month = q.month?.trim() || undefined;
+    const platform = q.platform?.trim() || 'linkbux';
+    const queryUserId = q.userId ? parseInt(q.userId, 10) : undefined;
+    return ok(await this.commissionPayout.syncAll(user, platform, month, queryUserId));
+  }
+
   @Get('merchant-summary')
   async merchantSummary(@CurrentUser() user: AuthUser, @Query() q: DateRangeQuery) {
     return ok(

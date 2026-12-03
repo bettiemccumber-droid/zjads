@@ -75,11 +75,19 @@ const V2_SUMMARY_PLATFORMS = new Set<CommissionPayoutPlatform>([
   'brandsparkhub',
 ]);
 
-const SUPPORTED_PAYOUT_PLATFORMS = new Set<string>([
+/** 全平台同步顺序（与下拉选项一致） */
+export const COMMISSION_PAYOUT_PLATFORM_ORDER: CommissionPayoutPlatform[] = [
   'linkbux',
   'rewardoo',
-  ...V2_SUMMARY_PLATFORMS,
-]);
+  'linkhaitao',
+  'partnermatic',
+  'ultrainfluence',
+  'famesta',
+  'collabglow',
+  'brandsparkhub',
+];
+
+const SUPPORTED_PAYOUT_PLATFORMS = new Set<string>(COMMISSION_PAYOUT_PLATFORM_ORDER);
 
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
 export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
@@ -139,6 +147,23 @@ export interface CommissionPayoutOverview {
   fromCache: boolean;
   /** 各账号最近同步时间（ISO），无缓存时为空 */
   lastSyncedAt: string | null;
+}
+
+export interface CommissionPayoutSyncAllPlatformResult {
+  platform: CommissionPayoutPlatform;
+  platformName: string;
+  ok: boolean;
+  accountCount: number;
+  paymentCount: number;
+  error?: string;
+}
+
+export interface CommissionPayoutSyncAllResult {
+  platforms: CommissionPayoutSyncAllPlatformResult[];
+  okCount: number;
+  failCount: number;
+  /** 当前选中平台的概览（方便前端刷新展示） */
+  current: CommissionPayoutOverview;
 }
 
 /**
@@ -273,6 +298,60 @@ export class CommissionPayoutService {
               ],
       },
     );
+  }
+
+  /**
+   * 依次同步全部已支持平台的打款缓存（慢；平台间串行，避免联盟限流叠加）。
+   */
+  async syncAll(
+    user: AuthUser,
+    currentPlatform: string,
+    month: string | undefined,
+    queryUserId?: number,
+  ): Promise<CommissionPayoutSyncAllResult> {
+    const platforms: CommissionPayoutSyncAllPlatformResult[] = [];
+
+    for (const code of COMMISSION_PAYOUT_PLATFORM_ORDER) {
+      try {
+        const overview = await this.sync(user, code, month, queryUserId);
+        const paymentCount = overview.accounts.reduce((s, a) => s + a.payments.length, 0);
+        const accountErrors = overview.accounts.filter((a) => a.error).length;
+        platforms.push({
+          platform: code,
+          platformName: PLATFORM_NAMES[code],
+          ok: accountErrors === 0,
+          accountCount: overview.accounts.length,
+          paymentCount,
+          error:
+            accountErrors > 0
+              ? `${accountErrors}/${overview.accounts.length} 个账号同步异常`
+              : undefined,
+        });
+      } catch (err) {
+        platforms.push({
+          platform: code,
+          platformName: PLATFORM_NAMES[code],
+          ok: false,
+          accountCount: 0,
+          paymentCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const currentCode = SUPPORTED_PAYOUT_PLATFORMS.has(
+      (currentPlatform || '').trim().toLowerCase(),
+    )
+      ? (currentPlatform || '').trim().toLowerCase()
+      : 'linkbux';
+    const current = await this.overview(user, currentCode, month, queryUserId);
+
+    return {
+      platforms,
+      okCount: platforms.filter((p) => p.ok).length,
+      failCount: platforms.filter((p) => !p.ok).length,
+      current,
+    };
   }
 
   /**

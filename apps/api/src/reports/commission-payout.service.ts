@@ -126,7 +126,14 @@ export class CommissionPayoutService {
       queryUserId,
     );
 
-    const accountIds = accounts.map((a) => a.id);
+    const displayAccounts =
+      code === 'rewardoo' ? this.collapseRewardooAccountsByToken(accounts) : accounts.map((a) => ({
+            primary: a,
+            aliases: [a.affiliateAlias].filter(Boolean),
+            members: [a],
+          }));
+
+    const accountIds = displayAccounts.flatMap((g) => g.members.map((m) => m.id));
     const snapshots =
       accountIds.length === 0
         ? []
@@ -140,20 +147,35 @@ export class CommissionPayoutService {
     const snapByAccount = new Map(snapshots.map((s) => [s.channelAccountId, s]));
 
     const blocks: CommissionPayoutAccountBlock[] = [];
-    for (const account of accounts) {
-      const snap = snapByAccount.get(account.id);
+    for (const group of displayAccounts) {
+      const snap =
+        group.members.map((m) => snapByAccount.get(m.id)).find((s) => s != null) ?? null;
+      const displayName =
+        code === 'rewardoo'
+          ? `Rewardoo 钱包 · ${group.primary.displayName}`
+          : group.primary.displayName;
+      const affiliateAlias =
+        code === 'rewardoo'
+          ? group.aliases.length
+            ? group.aliases.join(' / ')
+            : '账号级提现'
+          : group.primary.affiliateAlias;
+
       if (!snap) {
         blocks.push({
-          channelAccountId: account.id,
-          displayName: account.displayName,
-          affiliateAlias: account.affiliateAlias,
+          channelAccountId: group.primary.id,
+          displayName,
+          affiliateAlias,
           availableToWithdrawUsd: null,
           paymentInProgressUsd: 0,
           paidInMonthUsd: 0,
           paidInWindowUsd: 0,
           payments: [],
           orderSide: emptyOrderSide(),
-          note: '尚未同步打款，请点「同步联盟」',
+          note:
+            code === 'rewardoo'
+              ? 'Rewardoo 提现按账号钱包，不按频道拆分。尚未同步，请点「同步联盟」'
+              : '尚未同步打款，请点「同步联盟」',
         });
         continue;
       }
@@ -165,9 +187,9 @@ export class CommissionPayoutService {
         ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
         : Number(snap.paidInMonthUsd);
       blocks.push({
-        channelAccountId: account.id,
-        displayName: account.displayName,
-        affiliateAlias: account.affiliateAlias,
+        channelAccountId: group.primary.id,
+        displayName,
+        affiliateAlias,
         availableToWithdrawUsd:
           snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd),
         paymentInProgressUsd: Number(snap.paymentInProgressUsd),
@@ -194,10 +216,16 @@ export class CommissionPayoutService {
       {
         fromCache: true,
         lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
-        notes: [
-          '默认展示最近同步的全部打款（对齐各联盟 Payment / Payments 列表）。',
-          '月份为可选筛选，按 Paid Date 过滤列表。',
-        ],
+        notes:
+          code === 'rewardoo'
+            ? [
+                'Rewardoo 提现为账号钱包级（Available / In Progress / Total Paid），不按频道拆分。',
+                '月份为可选筛选，按 Paid Date 过滤列表。',
+              ]
+            : [
+                '默认展示最近同步的全部打款（对齐各联盟 Payment / Payments 列表）。',
+                '月份为可选筛选，按 Paid Date 过滤列表。',
+              ],
       },
     );
   }
@@ -220,57 +248,48 @@ export class CommissionPayoutService {
 
     const blocks: CommissionPayoutAccountBlock[] = [];
     const syncedAt = new Date();
-    for (const account of accounts) {
-      const block =
-        code === 'rewardoo'
-          ? await this.buildRewardooAccountLatest(account)
-          : await this.buildLinkbuxAccountLatest(account);
-      const payments = filterMonth
-        ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
-        : block.payments;
-      const viewBlock: CommissionPayoutAccountBlock = {
-        ...block,
-        payments,
-        paidInMonthUsd: filterMonth
-          ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
-          : block.paidInMonthUsd,
-        orderSide: emptyOrderSide(),
-      };
-      blocks.push(viewBlock);
-      await this.prisma.commissionPayoutSnapshot.upsert({
-        where: {
-          channelAccountId_platformCode_month: {
-            channelAccountId: account.id,
-            platformCode: code,
-            month: COMMISSION_PAYOUT_LATEST_KEY,
-          },
-        },
-        create: {
-          ownerUserId: account.ownerUserId,
-          platformCode: code,
-          channelAccountId: account.id,
-          month: COMMISSION_PAYOUT_LATEST_KEY,
-          availableToWithdrawUsd: block.availableToWithdrawUsd,
-          paymentInProgressUsd: block.paymentInProgressUsd,
-          paidInMonthUsd: block.paidInMonthUsd,
-          paidInWindowUsd: block.paidInWindowUsd,
-          paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
-          note: (block.note ?? '').slice(0, 1500),
-          lastError: (block.error ?? '').slice(0, 500),
-          syncedAt,
-        },
-        update: {
-          ownerUserId: account.ownerUserId,
-          availableToWithdrawUsd: block.availableToWithdrawUsd,
-          paymentInProgressUsd: block.paymentInProgressUsd,
-          paidInMonthUsd: block.paidInMonthUsd,
-          paidInWindowUsd: block.paidInWindowUsd,
-          paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
-          note: (block.note ?? '').slice(0, 1500),
-          lastError: (block.error ?? '').slice(0, 500),
-          syncedAt,
-        },
-      });
+
+    if (code === 'rewardoo') {
+      const groups = this.collapseRewardooAccountsByToken(accounts);
+      for (const group of groups) {
+        const block = await this.buildRewardooAccountLatest(group.primary);
+        const payments = filterMonth
+          ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+          : block.payments;
+        const viewBlock: CommissionPayoutAccountBlock = {
+          ...block,
+          displayName: `Rewardoo 钱包 · ${group.primary.displayName}`,
+          affiliateAlias: group.aliases.length
+            ? group.aliases.join(' / ')
+            : '账号级提现',
+          payments,
+          paidInMonthUsd: filterMonth
+            ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
+            : block.paidInMonthUsd,
+          orderSide: emptyOrderSide(),
+        };
+        blocks.push(viewBlock);
+        /** 同 Token 下各频道账号写同一份缓存，避免重复打接口 */
+        for (const account of group.members) {
+          await this.upsertPayoutSnapshot(code, account, block, syncedAt);
+        }
+      }
+    } else {
+      for (const account of accounts) {
+        const block = await this.buildLinkbuxAccountLatest(account);
+        const payments = filterMonth
+          ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+          : block.payments;
+        blocks.push({
+          ...block,
+          payments,
+          paidInMonthUsd: filterMonth
+            ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
+            : block.paidInMonthUsd,
+          orderSide: emptyOrderSide(),
+        });
+        await this.upsertPayoutSnapshot(code, account, block, syncedAt);
+      }
     }
 
     return this.composeOverview(
@@ -282,12 +301,108 @@ export class CommissionPayoutService {
       {
         fromCache: false,
         lastSyncedAt: syncedAt.toISOString(),
-        notes: [
-          '已从联盟同步全量打款并写入本地缓存。',
-          '之后打开页面将直接读库，无需再等。',
-        ],
+        notes:
+          code === 'rewardoo'
+            ? [
+                '已同步 Rewardoo 账号钱包打款（不按频道拆分）。',
+                '之后打开页面将直接读库，无需再等。',
+              ]
+            : [
+                '已从联盟同步全量打款并写入本地缓存。',
+                '之后打开页面将直接读库，无需再等。',
+              ],
       },
     );
+  }
+
+  private async upsertPayoutSnapshot(
+    code: CommissionPayoutPlatform,
+    account: { id: number; ownerUserId: number },
+    block: CommissionPayoutAccountBlock,
+    syncedAt: Date,
+  ) {
+    await this.prisma.commissionPayoutSnapshot.upsert({
+      where: {
+        channelAccountId_platformCode_month: {
+          channelAccountId: account.id,
+          platformCode: code,
+          month: COMMISSION_PAYOUT_LATEST_KEY,
+        },
+      },
+      create: {
+        ownerUserId: account.ownerUserId,
+        platformCode: code,
+        channelAccountId: account.id,
+        month: COMMISSION_PAYOUT_LATEST_KEY,
+        availableToWithdrawUsd: block.availableToWithdrawUsd,
+        paymentInProgressUsd: block.paymentInProgressUsd,
+        paidInMonthUsd: block.paidInMonthUsd,
+        paidInWindowUsd: block.paidInWindowUsd,
+        paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
+        note: (block.note ?? '').slice(0, 1500),
+        lastError: (block.error ?? '').slice(0, 500),
+        syncedAt,
+      },
+      update: {
+        ownerUserId: account.ownerUserId,
+        availableToWithdrawUsd: block.availableToWithdrawUsd,
+        paymentInProgressUsd: block.paymentInProgressUsd,
+        paidInMonthUsd: block.paidInMonthUsd,
+        paidInWindowUsd: block.paidInWindowUsd,
+        paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
+        note: (block.note ?? '').slice(0, 1500),
+        lastError: (block.error ?? '').slice(0, 500),
+        syncedAt,
+      },
+    });
+  }
+
+  /**
+   * Rewardoo 提现按 API Token（出版社钱包）合并；同 Token 多频道只展示/同步一次。
+   */
+  private collapseRewardooAccountsByToken(
+    accounts: Array<{
+      id: number;
+      displayName: string;
+      affiliateAlias: string;
+      credentialsEnc: string;
+      ownerUserId: number;
+    }>,
+  ) {
+    const groups = new Map<
+      string,
+      {
+        primary: (typeof accounts)[number];
+        aliases: string[];
+        members: Array<(typeof accounts)[number]>;
+      }
+    >();
+
+    for (const account of accounts) {
+      let tokenKey = `id:${account.id}`;
+      try {
+        const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
+        const token = cred.apiToken?.trim();
+        if (token) tokenKey = `token:${token}`;
+      } catch {
+        /* 解密失败则按账号单独成组 */
+      }
+      const existing = groups.get(tokenKey);
+      if (!existing) {
+        groups.set(tokenKey, {
+          primary: account,
+          aliases: account.affiliateAlias ? [account.affiliateAlias] : [],
+          members: [account],
+        });
+        continue;
+      }
+      existing.members.push(account);
+      if (account.affiliateAlias && !existing.aliases.includes(account.affiliateAlias)) {
+        existing.aliases.push(account.affiliateAlias);
+      }
+    }
+
+    return [...groups.values()];
   }
 
   private async resolveScope(

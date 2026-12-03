@@ -9,6 +9,7 @@ import PlatformDailyPage from './pages/PlatformDailyPage';
 import ChannelAccountsPage from './pages/ChannelAccountsPage';
 import SettlementPage from './pages/SettlementPage';
 import SettlementReportPage from './pages/SettlementReportPage';
+import CommissionPayoutPage from './pages/CommissionPayoutPage';
 import AdSourcesPage from './pages/AdSourcesPage';
 import MerchantStatusPage from './pages/MerchantStatusPage';
 import MerchantHubLayout from './pages/merchant-hub/MerchantHubLayout';
@@ -96,6 +97,7 @@ export default function App() {
             }
           />
           <Route path="settlement" element={<SettlementPage />} />
+          <Route path="commission-payout" element={<CommissionPayoutPage />} />
           <Route path="settlement-report" element={<SettlementReportPage />} />
           <Route
             path="ad-sources"

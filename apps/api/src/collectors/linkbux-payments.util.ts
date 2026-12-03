@@ -14,6 +14,14 @@ export interface LinkbuxPaymentRow {
   create_date?: string;
   paid_date?: string | null;
   payment_date?: string | null;
+  type?: string;
+}
+
+/** Payment Summary 顶部三卡（能解析到才有值） */
+export interface LinkbuxPaymentSummaryCards {
+  availableToWithdrawUsd: number | null;
+  paymentInProgressUsd: number | null;
+  totalCommissionPaidUsd: number | null;
 }
 
 const MIN_REQUEST_INTERVAL_MS = 2500;
@@ -113,6 +121,62 @@ function assertLbSuccess(body: unknown): void {
     const msg = String(status?.msg ?? root.msg ?? 'LinkBux API 错误');
     throw new Error(`${msg} (code=${String(code)})`);
   }
+}
+
+/**
+ * 从 get_payment / payments 响应里抠顶部三卡金额。
+ */
+export function extractLinkbuxPaymentSummaryCards(body: unknown): LinkbuxPaymentSummaryCards {
+  const empty: LinkbuxPaymentSummaryCards = {
+    availableToWithdrawUsd: null,
+    paymentInProgressUsd: null,
+    totalCommissionPaidUsd: null,
+  };
+  if (!body || typeof body !== 'object') return empty;
+  const root = body as Record<string, unknown>;
+  const candidates: Record<string, unknown>[] = [root];
+  if (root.data && typeof root.data === 'object' && !Array.isArray(root.data)) {
+    candidates.push(root.data as Record<string, unknown>);
+  }
+  if (root.result && typeof root.result === 'object' && !Array.isArray(root.result)) {
+    candidates.push(root.result as Record<string, unknown>);
+  }
+
+  const pick = (obj: Record<string, unknown>, keys: string[]): number | null => {
+    for (const key of keys) {
+      if (obj[key] == null || obj[key] === '') continue;
+      const n = parseMoney(obj[key]);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  };
+
+  let availableToWithdrawUsd: number | null = null;
+  let paymentInProgressUsd: number | null = null;
+  let totalCommissionPaidUsd: number | null = null;
+  for (const obj of candidates) {
+    availableToWithdrawUsd ??= pick(obj, [
+      'available_to_withdraw',
+      'availableToWithdraw',
+      'available',
+      'withdrawable',
+      'balance',
+    ]);
+    paymentInProgressUsd ??= pick(obj, [
+      'payment_in_progress',
+      'paymentInProgress',
+      'payment_processing',
+      'in_progress',
+    ]);
+    totalCommissionPaidUsd ??= pick(obj, [
+      'total_commission_paid',
+      'totalCommissionPaid',
+      'total_paid',
+      'paid_total',
+      'total_payment',
+    ]);
+  }
+  return { availableToWithdrawUsd, paymentInProgressUsd, totalCommissionPaidUsd };
 }
 
 function extractPaymentList(body: unknown): LinkbuxPaymentRow[] {
@@ -237,7 +301,8 @@ export function linkbuxIsPendingPaymentStatus(status: string): boolean {
   );
 }
 
-function isLinkbuxPaidStatus(status: string): boolean {
+/** 是否 Paid / 已到账 */
+export function isLinkbuxPaidStatus(status: string): boolean {
   const s = status.toLowerCase();
   return s === 'paid' || s === 'success' || s === 'successed' || s === 'completed';
 }

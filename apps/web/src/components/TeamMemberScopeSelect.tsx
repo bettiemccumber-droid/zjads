@@ -18,6 +18,7 @@ interface TeamMemberScopeSelectProps {
 export const TEAM_SCOPE_PATHS = [
   '/dashboard',
   '/settlement',
+  '/commission-payout',
   '/settlement-report',
   '/channel-accounts',
   '/ad-sources',

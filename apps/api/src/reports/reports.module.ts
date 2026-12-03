@@ -16,12 +16,14 @@ import { SettlementBrandsparkhubPaymentsSyncService } from './settlement-brandsp
 import { SettlementAllPaymentsSyncService } from './settlement-all-payments-sync.service';
 import { SettlementRewardooPaymentsSyncService } from './settlement-rewardoo-payments-sync.service';
 import { SettlementUsdCnyRateService } from './settlement-usd-cny-rate.service';
+import { CommissionPayoutService } from './commission-payout.service';
 import { CryptoService } from '../common/crypto.service';
 
 @Module({
   controllers: [ReportsController],
   providers: [
     ReportsService,
+    CommissionPayoutService,
     SettlementActualCommissionService,
     SettlementAdSpendService,
     SettlementUsdCnyRateService,

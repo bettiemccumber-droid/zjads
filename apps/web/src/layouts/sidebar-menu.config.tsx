@@ -69,6 +69,11 @@ export function buildEmployeeSidebarMenu(): MenuProps['items'] {
         <Link to="/settlement">结算查询</Link>,
       ),
       item(
+        '/commission-payout',
+        <BankOutlined />,
+        <Link to="/commission-payout">佣金打款情况</Link>,
+      ),
+      item(
         '/settlement-report',
         <FileExcelOutlined />,
         <Link to="/settlement-report">结算报表</Link>,
@@ -143,6 +148,11 @@ export function buildAdminSidebarMenu(): MenuProps['items'] {
       ),
       item('/settlement', <BarChartOutlined />, <Link to="/settlement">结算查询</Link>),
       item(
+        '/commission-payout',
+        <BankOutlined />,
+        <Link to="/commission-payout">佣金打款情况</Link>,
+      ),
+      item(
         '/settlement-report',
         <FileExcelOutlined />,
         <Link to="/settlement-report">结算报表</Link>,
@@ -195,6 +205,7 @@ export function resolveSidebarSelectedKey(pathname: string, isAdmin: boolean): s
   }
   if (pathname.startsWith('/dashboard')) return '/dashboard';
   if (pathname.startsWith('/settlement-report')) return '/settlement-report';
+  if (pathname.startsWith('/commission-payout')) return '/commission-payout';
   if (pathname.startsWith('/settlement')) return '/settlement';
   if (pathname.startsWith('/channel-accounts')) return '/channel-accounts';
   if (pathname.startsWith('/ads/accounts')) return '/ads/accounts';

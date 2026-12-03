@@ -100,8 +100,64 @@ type AdSpendDraftLine = {
 
 type PayoutDraft = Record<string, { payeeName: string; bankAccount: string }>;
 
+interface PaymentsSyncPlatformResult {
+  platform: string;
+  synced: number;
+  failed: number;
+  lines: Array<{
+    displayName: string;
+    affiliateAlias: string;
+    receivableUsd: number;
+    actualUsd: number;
+    error?: string;
+  }>;
+}
+
+interface PaymentsSyncResult {
+  month: string;
+  platforms: PaymentsSyncPlatformResult[];
+}
+
 function fmtUsd(v: number) {
   return `$${Number(v).toFixed(2)}`;
+}
+
+/**
+ * 把打款同步结果收成一句短提示。
+ */
+function summarizePaymentsSync(result: PaymentsSyncResult): {
+  type: 'success' | 'warning' | 'error';
+  text: string;
+} {
+  const platforms = result.platforms ?? [];
+  const synced = platforms.reduce((sum, p) => sum + (p.synced || 0), 0);
+  const failed = platforms.reduce((sum, p) => sum + (p.failed || 0), 0);
+  const recv = platforms.reduce(
+    (sum, p) => sum + p.lines.reduce((s, line) => s + (line.receivableUsd || 0), 0),
+    0,
+  );
+  const actual = platforms.reduce(
+    (sum, p) => sum + p.lines.reduce((s, line) => s + (line.actualUsd || 0), 0),
+    0,
+  );
+  const failedNames = platforms
+    .filter((p) => p.failed > 0)
+    .map((p) => p.platform)
+    .slice(0, 4);
+  if (synced === 0 && failed === 0) {
+    return { type: 'warning', text: '没有可同步的联盟账号打款数据' };
+  }
+  if (failed > 0 && synced === 0) {
+    return {
+      type: 'error',
+      text: `打款同步失败（${failedNames.join('、') || '全部平台'}）。请检查账号 Token 后重试。`,
+    };
+  }
+  const failHint = failed > 0 ? `；${failed} 个账号失败（${failedNames.join('、')}）` : '';
+  return {
+    type: failed > 0 ? 'warning' : 'success',
+    text: `已同步 ${synced} 个账号：应收合计 $${recv.toFixed(2)}，实收合计 $${actual.toFixed(2)}${failHint}`,
+  };
 }
 
 function fmtCny(v: number, rate: number) {
@@ -149,6 +205,11 @@ export default function SettlementClassicMonthlyPanel({
   const [savingAdSpend, setSavingAdSpend] = useState(false);
   const [payoutDraft, setPayoutDraft] = useState<PayoutDraft>({});
   const [savingPayout, setSavingPayout] = useState(false);
+  const [syncingPayments, setSyncingPayments] = useState(false);
+  const [paymentsSyncNote, setPaymentsSyncNote] = useState<{
+    type: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+  } | null>(null);
 
   const monthStr = month.format('YYYY-MM');
 
@@ -182,6 +243,54 @@ export default function SettlementClassicMonthlyPanel({
   useEffect(() => {
     void loadReport();
   }, [loadReport]);
+
+  useEffect(() => {
+    setPaymentsSyncNote(null);
+  }, [monthStr, effectiveScopeUserId]);
+
+  /**
+   * 从各联盟 Payment API 拉应收/实收，写入后再刷新报表。
+   */
+  const syncPayments = useCallback(async () => {
+    if (isAdmin && scopeUserId == null) {
+      message.warning('全公司视图请先选员工，再同步该员工的联盟打款');
+      return;
+    }
+    setSyncingPayments(true);
+    setPaymentsSyncNote({ type: 'info', text: '正在从各联盟后台同步打款，通常需要一两分钟…' });
+    try {
+      const body: { month: string; userId?: string } = { month: monthStr };
+      if (effectiveScopeUserId != null) {
+        body.userId = String(effectiveScopeUserId);
+      }
+      const { data } = await api.post<ApiResult<PaymentsSyncResult>>(
+        '/reports/settlement-monthly/sync-all-payments',
+        body,
+        { timeout: 300_000 },
+      );
+      if (!data.success) {
+        setPaymentsSyncNote({ type: 'error', text: data.message || '打款同步失败' });
+        message.error(data.message || '打款同步失败');
+        return;
+      }
+      const summary = summarizePaymentsSync(data.data);
+      setPaymentsSyncNote(summary);
+      if (summary.type === 'success') message.success(summary.text);
+      else if (summary.type === 'warning') message.warning(summary.text);
+      else message.error(summary.text);
+      await loadReport();
+    } catch (error) {
+      const raw =
+        typeof error === 'object' && error && 'response' in error
+          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+          : undefined;
+      const text = typeof raw === 'string' && raw ? raw : '打款同步失败或超时，请稍后重试';
+      setPaymentsSyncNote({ type: 'error', text });
+      message.error(text);
+    } finally {
+      setSyncingPayments(false);
+    }
+  }, [effectiveScopeUserId, isAdmin, loadReport, monthStr, scopeUserId]);
 
   useEffect(() => {
     if (!report) return;
@@ -877,6 +986,16 @@ export default function SettlementClassicMonthlyPanel({
           <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
             刷新
           </Button>
+          <Tooltip title="从各联盟 Payment 接口拉取本月应收/实收（账期佣金仍看订单库）">
+            <Button
+              icon={<SyncOutlined />}
+              onClick={() => void syncPayments()}
+              loading={syncingPayments}
+              disabled={loading}
+            >
+              同步打款
+            </Button>
+          </Tooltip>
           <Button type="primary" icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
             导出 Excel
           </Button>
@@ -1048,14 +1167,24 @@ export default function SettlementClassicMonthlyPanel({
           <h3>佣金明细</h3>
         </div>
         <div className="sr-section-body">
-          <Spin spinning={loading}>
+          <Spin spinning={loading || syncingPayments}>
+            {paymentsSyncNote && (
+              <Alert
+                type={paymentsSyncNote.type}
+                showIcon
+                closable
+                onClose={() => setPaymentsSyncNote(null)}
+                style={{ margin: '12px 16px 0' }}
+                message={paymentsSyncNote.text}
+              />
+            )}
             {isAdmin && scopeUserId == null && (
               <Alert
                 type="info"
                 showIcon
                 style={{ margin: '12px 16px 0' }}
                 message="全公司视图"
-                description="各列应收/实收来自各员工已保存的数据。按员工查看时请先在上方选择该员工。"
+                description="各列应收/实收来自各员工已保存的数据。按员工查看时请先在上方选择该员工，再点「同步打款」。"
               />
             )}
             {!cols.length ? (

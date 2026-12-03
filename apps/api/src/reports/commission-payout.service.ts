@@ -267,7 +267,10 @@ export class CommissionPayoutService {
             affiliateAlias: group.primary.affiliateAlias,
           };
         } else {
-          block = await this.buildRewardooAccountLatest(group.primary);
+          block = await this.buildRewardooAccountLatest(
+            group.primary,
+            accounts.map((a) => a.id),
+          );
           cachedWalletBlock = block;
         }
 
@@ -504,14 +507,18 @@ export class CommissionPayoutService {
 
   /**
    * 拉取 Rewardoo Payments 列表，对齐后台 Payments（Paid Date / Request Date）。
+   * @param relatedChannelAccountIds 同钱包下所有渠道账号（用于累计可提现佣金）
    */
-  private async buildRewardooAccountLatest(account: {
-    id: number;
-    displayName: string;
-    affiliateAlias: string;
-    credentialsEnc: string;
-    ownerUserId: number;
-  }): Promise<CommissionPayoutAccountBlock> {
+  private async buildRewardooAccountLatest(
+    account: {
+      id: number;
+      displayName: string;
+      affiliateAlias: string;
+      credentialsEnc: string;
+      ownerUserId: number;
+    },
+    relatedChannelAccountIds?: number[],
+  ): Promise<CommissionPayoutAccountBlock> {
     const today = new Date().toISOString().slice(0, 10);
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
@@ -535,8 +542,6 @@ export class CommissionPayoutService {
       const rows = await fetchRewardooPayments(token, rangeBegin, today);
       const payments: CommissionPayoutPaymentLine[] = [];
       let paymentInProgressUsd = 0;
-      /** 官方无 Available 字段；用最新一行 account_balance（提现后余额）近似 */
-      const availableToWithdrawUsd = inferRewardooAvailableBalance(rows);
 
       for (const row of rows) {
         const status = String(row.status ?? '').trim();
@@ -561,6 +566,15 @@ export class CommissionPayoutService {
         String(b.paidDate || b.requestDate || '').localeCompare(
           String(a.paidDate || a.requestDate || ''),
         ),
+      );
+
+      /**
+       * 可提现：Payments API 无 Available 字段。
+       * account_balance = 该笔提现完成后的余额；再加上本地「上次实付日之后」已核准佣金。
+       */
+      const availableToWithdrawUsd = await this.resolveRewardooAvailable(
+        relatedChannelAccountIds?.length ? relatedChannelAccountIds : [account.id],
+        rows,
       );
 
       const paidTotal = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
@@ -589,6 +603,55 @@ export class CommissionPayoutService {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * Rewardoo 可提现近似：
+   * 最近一笔 withdrawn 的 account_balance（提现后余额）
+   * + 该日之后本地已核准（approved）佣金。
+   */
+  private async resolveRewardooAvailable(
+    channelAccountIds: number[],
+    rows: RewardooPaymentRow[],
+  ): Promise<number | null> {
+    let latestPaid: { ymd: string; balance: number } | null = null;
+    for (const row of rows) {
+      if (!isRewardooActualStatus(String(row.status ?? ''))) continue;
+      const ymd = parseRewardooPaidDate(row);
+      if (!ymd) continue;
+      const bal = Number(String(row.account_balance ?? '').replace(/,/g, ''));
+      if (!Number.isFinite(bal)) continue;
+      if (!latestPaid || ymd > latestPaid.ymd) {
+        latestPaid = { ymd, balance: bal };
+      }
+    }
+
+    if (!latestPaid) {
+      return inferRewardooAvailableBalance(rows);
+    }
+
+    const since = new Date(`${latestPaid.ymd}T00:00:00.000Z`);
+    const ids = channelAccountIds.length ? channelAccountIds : [];
+    if (!ids.length) return roundMoney(latestPaid.balance);
+
+    const orders = await this.prisma.affiliateOrder.findMany({
+      where: {
+        channelAccountId: { in: ids },
+        normalizedStatus: 'approved',
+        OR: [{ confirmDate: { gt: since } }, { orderDate: { gt: since } }],
+      },
+      select: { commission: true, confirmDate: true, orderDate: true },
+    });
+
+    let accrued = 0;
+    for (const o of orders) {
+      const anchor = o.confirmDate ?? o.orderDate;
+      if (!anchor || anchor.getTime() <= since.getTime()) continue;
+      const c = Number(o.commission);
+      if (Number.isFinite(c)) accrued += c;
+    }
+
+    return roundMoney(latestPaid.balance + accrued);
   }
 
   private toRewardooPaymentLine(

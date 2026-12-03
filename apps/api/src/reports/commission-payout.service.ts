@@ -18,7 +18,6 @@ import {
   parseLinkbuxPaymentDate,
   type LinkbuxPaymentRow,
 } from '../collectors/linkbux-payments.util';
-import { resolveOrderCommissionBuckets } from '../common/order-commission-buckets.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -128,7 +127,6 @@ export class CommissionPayoutService {
 
     const blocks: CommissionPayoutAccountBlock[] = [];
     for (const account of accounts) {
-      const orderSide = await this.orderSideForAccount(account.id, startDate, endDate);
       const snap = snapByAccount.get(account.id);
       if (!snap) {
         blocks.push({
@@ -140,7 +138,7 @@ export class CommissionPayoutService {
           paidInMonthUsd: 0,
           paidInWindowUsd: 0,
           payments: [],
-          orderSide,
+          orderSide: emptyOrderSide(),
           note: '尚未同步打款，请点「同步联盟」',
         });
         continue;
@@ -162,7 +160,7 @@ export class CommissionPayoutService {
         paidInMonthUsd,
         paidInWindowUsd: Number(snap.paidInWindowUsd),
         payments,
-        orderSide,
+        orderSide: emptyOrderSide(),
         error: snap.lastError || undefined,
         note: snap.note || undefined,
       });
@@ -186,7 +184,6 @@ export class CommissionPayoutService {
         notes: [
           '默认展示最近同步的全部打款（与 LinkBux Payment Summary 一致）。',
           '月份为可选筛选，按 Paid Date 过滤列表。',
-          '交易侧账面/pending/拒付按所选月（未选月则用当月）orderDate 实时汇总。',
         ],
       },
     );
@@ -221,7 +218,7 @@ export class CommissionPayoutService {
         paidInMonthUsd: filterMonth
           ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
           : block.paidInMonthUsd,
-        orderSide: await this.orderSideForAccount(account.id, startDate, endDate),
+        orderSide: emptyOrderSide(),
       };
       blocks.push(viewBlock);
       await this.prisma.commissionPayoutSnapshot.upsert({
@@ -365,9 +362,6 @@ export class CommissionPayoutService {
     ownerUserId: number;
   }): Promise<CommissionPayoutAccountBlock> {
     const today = new Date().toISOString().slice(0, 10);
-    const orderMonth = today.slice(0, 7);
-    const { startDate: orderStart, endDate: orderEnd } = monthToDateRange(orderMonth);
-    const orderSide = await this.orderSideForAccount(account.id, orderStart, orderEnd);
 
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
@@ -382,7 +376,7 @@ export class CommissionPayoutService {
           paidInMonthUsd: 0,
           paidInWindowUsd: 0,
           payments: [],
-          orderSide,
+          orderSide: emptyOrderSide(),
           error: 'Token 为空',
         };
       }
@@ -471,7 +465,7 @@ export class CommissionPayoutService {
               ? roundMoney(cards.totalCommissionPaidUsd)
               : 0,
           payments: [],
-          orderSide,
+          orderSide: emptyOrderSide(),
           error: detailError,
           note: notes.join(' ') || undefined,
         };
@@ -498,7 +492,7 @@ export class CommissionPayoutService {
             ? roundMoney(cards.totalCommissionPaidUsd)
             : paidTotal,
         payments,
-        orderSide,
+        orderSide: emptyOrderSide(),
         note: notes.join(' ') || undefined,
       };
     } catch (err) {
@@ -511,7 +505,7 @@ export class CommissionPayoutService {
         paidInMonthUsd: 0,
         paidInWindowUsd: 0,
         payments: [],
-        orderSide,
+        orderSide: emptyOrderSide(),
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -713,38 +707,6 @@ export class CommissionPayoutService {
     return empty;
   }
 
-  private async orderSideForAccount(channelAccountId: number, startDate: string, endDate: string) {
-    const orders = await this.prisma.affiliateOrder.findMany({
-      where: {
-        channelAccountId,
-        orderDate: {
-          gte: new Date(`${startDate}T00:00:00.000Z`),
-          lte: new Date(`${endDate}T23:59:59.999Z`),
-        },
-      },
-      select: { commission: true, normalizedStatus: true, rawPayload: true },
-    });
-    let bookUsd = 0;
-    let approvedUsd = 0;
-    let pendingUsd = 0;
-    let rejectedUsd = 0;
-    for (const o of orders) {
-      const comm = Number(o.commission);
-      if (!Number.isFinite(comm)) continue;
-      bookUsd += comm;
-      const buckets = resolveOrderCommissionBuckets(o);
-      approvedUsd += buckets.approved;
-      pendingUsd += buckets.pending;
-      rejectedUsd += buckets.rejected;
-    }
-    return {
-      bookUsd: roundMoney(bookUsd),
-      approvedUsd: roundMoney(approvedUsd),
-      pendingUsd: roundMoney(pendingUsd),
-      rejectedUsd: roundMoney(rejectedUsd),
-    };
-  }
-
   private async resolveOwnerUserIds(user: AuthUser, queryUserId?: number): Promise<number[]> {
     if (isCompanyWideScope(user, queryUserId)) {
       const employees = await this.prisma.user.findMany({
@@ -796,6 +758,10 @@ function parseLbYmd(raw: string | null | undefined): string | null {
 /**
  * 从缓存 JSON 还原打款明细行。
  */
+function emptyOrderSide() {
+  return { bookUsd: 0, approvedUsd: 0, pendingUsd: 0, rejectedUsd: 0 };
+}
+
 function parsePaymentsJson(raw: unknown): CommissionPayoutPaymentLine[] {
   if (!Array.isArray(raw)) return [];
   const out: CommissionPayoutPaymentLine[] = [];

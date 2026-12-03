@@ -279,21 +279,6 @@ export default function CommissionPayoutPage() {
                 ) : null}
               </div>
 
-              <div
-                style={{
-                  padding: '12px 16px',
-                  background: 'rgba(0,0,0,0.02)',
-                  borderRadius: 8,
-                  border: '1px solid rgba(0,0,0,0.06)',
-                }}
-              >
-                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                  交易侧对照（orderDate · {monthStr || '当月'}）· 账面 {fmtUsd(data.totals.bookUsd)} ·
-                  approved {fmtUsd(data.totals.approvedUsd)} · pending {fmtUsd(data.totals.pendingUsd)} ·
-                  拒付 {fmtUsd(data.totals.rejectedUsd)}
-                </Typography.Text>
-              </div>
-
               {needsSync ? (
                 <Alert
                   type="info"
@@ -415,20 +400,14 @@ function AccountSection(props: {
         ) : null}
 
         <Row gutter={[16, 12]} style={{ marginBottom: hidePayments ? 0 : 16 }}>
-          <Col xs={12} sm={6}>
+          <Col xs={12} sm={8}>
             <MiniStat label="可提现" value={fmtUsd(account.availableToWithdrawUsd)} />
           </Col>
-          <Col xs={12} sm={6}>
+          <Col xs={12} sm={8}>
             <MiniStat label="在途" value={fmtUsd(account.paymentInProgressUsd)} />
           </Col>
-          <Col xs={12} sm={6}>
+          <Col xs={12} sm={8}>
             <MiniStat label="累计已支付" value={fmtUsd(account.paidInWindowUsd)} />
-          </Col>
-          <Col xs={12} sm={6}>
-            <MiniStat
-              label="账面 / 拒付"
-              value={`${fmtUsd(account.orderSide.bookUsd)} / ${fmtUsd(account.orderSide.rejectedUsd)}`}
-            />
           </Col>
         </Row>
 

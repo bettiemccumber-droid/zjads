@@ -1,5 +1,4 @@
 import axios from 'axios';
-import { toV2PaymentDetailRequestBody } from './network-v2-payment-api.client';
 import type { NetworkV2PaymentHalfTotals } from './network-v2-payment-details.util';
 
 /** V2 Payment Summary 单行（与 PM/UI 后台 Payments Summary 一致） */
@@ -93,12 +92,16 @@ async function fetchSummaryPage(
   let totalPages = 1;
 
   while (page <= totalPages && page <= 200) {
+    /**
+     * Payment Summary 文档/示例使用 camelCase（paidDateBegin 等）；
+     * 勿转 snake_case，否则 PM/UI 系返回 30220 MANDATORY。
+     */
     const payload = {
       source: config.source,
       token: token.trim(),
       curPage: page,
       perPage: 2000,
-      ...toV2PaymentDetailRequestBody(body),
+      ...body,
     };
 
     const { data } = await axios.post(config.summaryUrl, payload, {
@@ -165,7 +168,8 @@ export async function fetchNetworkV2PaymentSummaryForRange(
   return [...merged.values()];
 }
 
-function isSummaryReceivableStatus(status: string): boolean {
+/** Payment in Progress / pending 等在途状态 */
+export function isNetworkV2SummaryReceivableStatus(status: string): boolean {
   const s = status.toLowerCase();
   return (
     s.includes('pending') ||
@@ -175,9 +179,15 @@ function isSummaryReceivableStatus(status: string): boolean {
   );
 }
 
-function isSummaryActualStatus(status: string): boolean {
+/** Paid / completed 等已打款状态 */
+export function isNetworkV2SummaryActualStatus(status: string): boolean {
   const s = status.toLowerCase();
   return s === 'paid' || s === 'success' || s === 'successed' || s === 'completed';
+}
+
+/** Summary 行金额 */
+export function parseNetworkV2SummaryAmount(row: NetworkV2PaymentSummaryRow): number {
+  return parseMoney(row.amount) || parseMoney(row.payment_amount) || parseMoney(row.total);
 }
 
 /**
@@ -200,7 +210,7 @@ export function aggregateNetworkV2PaymentSummaryForSettlement(
       parseMoney(row.amount) || parseMoney(row.payment_amount) || parseMoney(row.total);
     if (amount <= 0) continue;
 
-    if (isSummaryReceivableStatus(status)) {
+    if (isNetworkV2SummaryReceivableStatus(status)) {
       const dateStr = parseNetworkV2SummaryRequestDate(row);
       if (!dateStr || !dateStr.startsWith(`${month}-`)) continue;
       const day = Number(dateStr.slice(8, 10));
@@ -209,7 +219,7 @@ export function aggregateNetworkV2PaymentSummaryForSettlement(
       continue;
     }
 
-    if (isSummaryActualStatus(status)) {
+    if (isNetworkV2SummaryActualStatus(status)) {
       const dateStr = parseNetworkV2SummaryPaidDate(row) ?? parseNetworkV2SummaryRequestDate(row);
       if (!dateStr || !dateStr.startsWith(`${month}-`)) continue;
       const day = Number(dateStr.slice(8, 10));

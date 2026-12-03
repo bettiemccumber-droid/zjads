@@ -29,16 +29,21 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
+import {
+  fetchPartnermaticPaymentSummary,
+  splitPartnermaticSummaryForPayout,
+} from '../collectors/partnermatic-payments.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 
-export type CommissionPayoutPlatform = 'linkbux' | 'rewardoo';
+export type CommissionPayoutPlatform = 'linkbux' | 'rewardoo' | 'partnermatic';
 
 const PLATFORM_NAMES: Record<CommissionPayoutPlatform, string> = {
   linkbux: 'LinkBux',
   rewardoo: 'Rewardoo',
+  partnermatic: 'PartnerMatic',
 };
 
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
@@ -102,7 +107,7 @@ export interface CommissionPayoutOverview {
 }
 
 /**
- * 佣金打款情况：按平台实现。当前 LinkBux / Rewardoo。
+ * 佣金打款情况：按平台实现。当前 LinkBux / Rewardoo / PartnerMatic。
  * 已结算按 Payment Paid Date 归月；可提现/在途为时点快照。
  */
 @Injectable()
@@ -292,6 +297,22 @@ export class CommissionPayoutService {
           await this.upsertPayoutSnapshot(code, account, block, syncedAt);
         }
       }
+    } else if (code === 'partnermatic') {
+      for (const account of accounts) {
+        const block = await this.buildPartnermaticAccountLatest(account);
+        const payments = filterMonth
+          ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+          : block.payments;
+        blocks.push({
+          ...block,
+          payments,
+          paidInMonthUsd: filterMonth
+            ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
+            : block.paidInMonthUsd,
+          orderSide: emptyOrderSide(),
+        });
+        await this.upsertPayoutSnapshot(code, account, block, syncedAt);
+      }
     } else {
       for (const account of accounts) {
         const block = await this.buildLinkbuxAccountLatest(account);
@@ -433,8 +454,10 @@ export class CommissionPayoutService {
     queryUserId?: number,
   ) {
     const code = (platform || '').trim().toLowerCase();
-    if (code !== 'linkbux' && code !== 'rewardoo') {
-      throw new BadRequestException('目前支持 LinkBux、Rewardoo，其它平台后续接入');
+    if (code !== 'linkbux' && code !== 'rewardoo' && code !== 'partnermatic') {
+      throw new BadRequestException(
+        '目前支持 LinkBux、Rewardoo、PartnerMatic，其它平台后续接入',
+      );
     }
     const raw = (month || '').trim();
     const filterMonth = /^\d{4}-\d{2}$/.test(raw) ? raw : null;
@@ -503,7 +526,70 @@ export class CommissionPayoutService {
     };
   }
 
-/**
+  /**
+   * 拉取 PartnerMatic Payment Summary，对齐后台 Payments。
+   * 可提现字段 API 未暴露，置 null。
+   */
+  private async buildPartnermaticAccountLatest(account: {
+    id: number;
+    displayName: string;
+    affiliateAlias: string;
+    credentialsEnc: string;
+    ownerUserId: number;
+  }): Promise<CommissionPayoutAccountBlock> {
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
+      const token = cred.apiToken?.trim();
+      if (!token) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: 'Token 为空',
+        };
+      }
+
+      const rangeBegin = shiftDays(today, -400);
+      const rows = await fetchPartnermaticPaymentSummary(token, rangeBegin, today);
+      const { payments, paymentInProgressUsd, paidTotalUsd } =
+        splitPartnermaticSummaryForPayout(rows);
+
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: null,
+        paymentInProgressUsd,
+        paidInMonthUsd: paidTotalUsd,
+        paidInWindowUsd: paidTotalUsd,
+        payments,
+        orderSide: emptyOrderSide(),
+        note: 'PartnerMatic Payment Summary 无 Available 字段，可提现暂不展示。',
+      };
+    } catch (err) {
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: null,
+        paymentInProgressUsd: 0,
+        paidInMonthUsd: 0,
+        paidInWindowUsd: 0,
+        payments: [],
+        orderSide: emptyOrderSide(),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
    * 拉取 Rewardoo Payments 列表，对齐后台 Payments（Paid Date / Request Date）。
    */
   private async buildRewardooAccountLatest(account: {

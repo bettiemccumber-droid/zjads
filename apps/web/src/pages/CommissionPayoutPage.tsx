@@ -228,6 +228,7 @@ export default function CommissionPayoutPage() {
               options={[
                 { value: 'linkbux', label: 'LinkBux' },
                 { value: 'rewardoo', label: 'Rewardoo' },
+                { value: 'partnermatic', label: 'PartnerMatic' },
               ]}
             />
             {isAdmin && (

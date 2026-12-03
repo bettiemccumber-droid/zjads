@@ -50,6 +50,23 @@ function runTests() {
   const novSummary = aggregateRewardooPaymentsForSettlement(fromSummary, '2026-11');
   assert.equal(novSummary.receivableH1, 161.1);
 
+  const pbStyle = coerceRewardooPaymentRows([
+    {
+      payment_id: 8248758,
+      request_date: '2026-11-15',
+      paid_date: '2026-11-23',
+      payment_type: 'Bank Wire',
+      Amount: '186.83',
+    },
+    { available_to_withdraw: 597.34 },
+  ]);
+  assert.equal(pbStyle.length, 2);
+  assert.equal(parseRewardooPaidDate(pbStyle[0]!), '2026-11-23');
+  assert.equal(parseRewardooRequestDate(pbStyle[0]!), '2026-11-15');
+  assert.equal(pbStyle[0]!.status, 'withdrawn');
+  assert.equal(pbStyle[1]!.status, 'available_card');
+  assert.equal(Number(pbStyle[1]!.account_balance), 597.34);
+
   console.log('rewardoo-payments.util.test.ts: ok');
 }
 

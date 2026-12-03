@@ -600,13 +600,20 @@ export class CommissionPayoutService {
     row: RewardooPaymentRow,
     amount: number,
   ): CommissionPayoutPaymentLine {
+    const paymentId =
+      row.payment_id != null && String(row.payment_id).trim()
+        ? String(row.payment_id).trim()
+        : row.withdrawal_id != null
+          ? String(row.withdrawal_id)
+          : '';
+    const typeRaw = String(row.payment_type ?? row.bank_name ?? '').trim();
     return {
-      paymentId: row.withdrawal_id != null ? String(row.withdrawal_id) : '',
+      paymentId,
       paidDate: parseRewardooPaidDate(row),
       requestDate: parseRewardooRequestDate(row),
       amountUsd: roundMoney(amount),
       status: String(row.status ?? '').trim() || '—',
-      type: row.withdrawal_account || row.bank_name ? 'Bank Wire' : '—',
+      type: typeRaw || (row.payment_details || row.withdrawal_account ? 'Bank Wire' : '—'),
     };
   }
 

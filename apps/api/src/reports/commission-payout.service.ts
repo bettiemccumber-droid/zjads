@@ -382,7 +382,6 @@ export class CommissionPayoutService {
       }
 
       const cards = await this.fetchLinkbuxSummaryCards(token);
-      const notes: string[] = [];
       const months = listRecentMonths(today, 12);
       let detailRows: LinkbuxMerchantCommissionRow[] = [];
       let detailError = '';
@@ -408,11 +407,7 @@ export class CommissionPayoutService {
       /** 不按月过滤，保留全部有 paid_date 的打款 */
       const fromDetails = this.paymentsFromMerchantCommissions(detailRows, null);
       let paymentInProgressUsd = fromDetails.paymentInProgressUsd;
-      let payments = await this.refinePaidPaymentsByPaymentId(
-        token,
-        fromDetails.payments,
-        notes,
-      );
+      let payments = await this.refinePaidPaymentsByPaymentId(token, fromDetails.payments);
 
       try {
         const windowBegin = shiftDays(today, -400);
@@ -432,15 +427,8 @@ export class CommissionPayoutService {
         if (histPending > paymentInProgressUsd) {
           paymentInProgressUsd = histPending;
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/token|1001|1002/i.test(msg)) {
-          notes.push(
-            'Payment Summary 列表接口不可用；已支付金额按 payment_id 整笔明细汇总（对齐后台单笔）。',
-          );
-        } else {
-          notes.push(`付款历史列表未取到：${msg}`);
-        }
+      } catch {
+        /* Payment Summary 列表常不可用；已用 payment_id 整笔明细，不提示 */
       }
 
       if (cards.paymentInProgressUsd != null && cards.paymentInProgressUsd > 0) {
@@ -467,7 +455,6 @@ export class CommissionPayoutService {
           payments: [],
           orderSide: emptyOrderSide(),
           error: detailError,
-          note: notes.join(' ') || undefined,
         };
       }
 
@@ -493,7 +480,6 @@ export class CommissionPayoutService {
             : paidTotal,
         payments,
         orderSide: emptyOrderSide(),
-        note: notes.join(' ') || undefined,
       };
     } catch (err) {
       return {
@@ -598,7 +584,6 @@ export class CommissionPayoutService {
   private async refinePaidPaymentsByPaymentId(
     token: string,
     payments: CommissionPayoutPaymentLine[],
-    notes: string[],
   ): Promise<CommissionPayoutPaymentLine[]> {
     const out: CommissionPayoutPaymentLine[] = [];
     for (const line of payments) {
@@ -621,11 +606,7 @@ export class CommissionPayoutService {
           if (p && (!paidDate || p > paidDate)) paidDate = p;
           if (s && !requestDate) requestDate = s;
         }
-        if (sum > 0 && Math.abs(sum - line.amountUsd) >= 0.01) {
-          notes.push(
-            `Payment ${line.paymentId}：明细窗口加总 $${line.amountUsd.toFixed(2)}，整笔校正为 $${sum.toFixed(2)}。`,
-          );
-        }
+        // 窗口加总可能偏大；以 payment_id 整笔为准。不写进页面提示。
         out.push({
           ...line,
           amountUsd: sum > 0 ? sum : line.amountUsd,
@@ -633,9 +614,8 @@ export class CommissionPayoutService {
           requestDate: requestDate ?? line.requestDate,
           status: 'Paid',
         });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        notes.push(`Payment ${line.paymentId} 整笔重拉失败，沿用明细加总：${msg}`);
+      } catch {
+        // 整笔重拉失败则沿用窗口加总，不打断列表
         out.push(line);
       }
     }

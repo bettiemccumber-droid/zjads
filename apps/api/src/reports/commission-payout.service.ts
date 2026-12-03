@@ -18,12 +18,26 @@ import {
   parseLinkbuxPaymentDate,
   type LinkbuxPaymentRow,
 } from '../collectors/linkbux-payments.util';
+import {
+  fetchRewardooPayments,
+  isRewardooActualStatus,
+  isRewardooReceivableStatus,
+  parseRewardooPaidDate,
+  parseRewardooPaymentAmount,
+  parseRewardooRequestDate,
+  type RewardooPaymentRow,
+} from '../collectors/rewardoo-payments.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 
-export type CommissionPayoutPlatform = 'linkbux';
+export type CommissionPayoutPlatform = 'linkbux' | 'rewardoo';
+
+const PLATFORM_NAMES: Record<CommissionPayoutPlatform, string> = {
+  linkbux: 'LinkBux',
+  rewardoo: 'Rewardoo',
+};
 
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
 export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
@@ -86,7 +100,7 @@ export interface CommissionPayoutOverview {
 }
 
 /**
- * 佣金打款情况：先按平台实现。当前仅 LinkBux。
+ * 佣金打款情况：按平台实现。当前 LinkBux / Rewardoo。
  * 已结算按 Payment Paid Date 归月；可提现/在途为时点快照。
  */
 @Injectable()
@@ -181,7 +195,7 @@ export class CommissionPayoutService {
         fromCache: true,
         lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
         notes: [
-          '默认展示最近同步的全部打款（与 LinkBux Payment Summary 一致）。',
+          '默认展示最近同步的全部打款（对齐各联盟 Payment / Payments 列表）。',
           '月份为可选筛选，按 Paid Date 过滤列表。',
         ],
       },
@@ -189,7 +203,7 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 同步联盟全量打款写入缓存（慢）；与后台 Payment Summary 列表对齐。
+   * 同步联盟全量打款写入缓存（慢）；与后台 Payment 列表对齐。
    */
   async sync(
     user: AuthUser,
@@ -207,7 +221,10 @@ export class CommissionPayoutService {
     const blocks: CommissionPayoutAccountBlock[] = [];
     const syncedAt = new Date();
     for (const account of accounts) {
-      const block = await this.buildLinkbuxAccountLatest(account);
+      const block =
+        code === 'rewardoo'
+          ? await this.buildRewardooAccountLatest(account)
+          : await this.buildLinkbuxAccountLatest(account);
       const payments = filterMonth
         ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
         : block.payments;
@@ -280,8 +297,8 @@ export class CommissionPayoutService {
     queryUserId?: number,
   ) {
     const code = (platform || '').trim().toLowerCase();
-    if (code !== 'linkbux') {
-      throw new BadRequestException('目前仅支持 LinkBux，其它平台后续按同样口径接入');
+    if (code !== 'linkbux' && code !== 'rewardoo') {
+      throw new BadRequestException('目前支持 LinkBux、Rewardoo，其它平台后续接入');
     }
     const raw = (month || '').trim();
     const filterMonth = /^\d{4}-\d{2}$/.test(raw) ? raw : null;
@@ -292,7 +309,7 @@ export class CommissionPayoutService {
       where: {
         ownerUserId: { in: ownerIds },
         isActive: true,
-        platform: { code: 'linkbux' },
+        platform: { code },
       },
       orderBy: [{ affiliateAlias: 'asc' }, { id: 'asc' }],
     });
@@ -327,7 +344,7 @@ export class CommissionPayoutService {
 
     return {
       platform: code,
-      platformName: 'LinkBux',
+      platformName: PLATFORM_NAMES[code],
       month,
       startDate,
       endDate,
@@ -347,6 +364,117 @@ export class CommissionPayoutService {
       notes: meta.notes,
       fromCache: meta.fromCache,
       lastSyncedAt: meta.lastSyncedAt,
+    };
+  }
+
+  /**
+   * 拉取 Rewardoo Payments 列表，对齐后台 Payments（Paid Date / Request Date）。
+   */
+  private async buildRewardooAccountLatest(account: {
+    id: number;
+    displayName: string;
+    affiliateAlias: string;
+    credentialsEnc: string;
+    ownerUserId: number;
+  }): Promise<CommissionPayoutAccountBlock> {
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
+      const token = cred.apiToken?.trim();
+      if (!token) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: 'Token 为空',
+        };
+      }
+
+      const rangeBegin = shiftDays(today, -400);
+      const rows = await fetchRewardooPayments(token, rangeBegin, today);
+      const payments: CommissionPayoutPaymentLine[] = [];
+      let paymentInProgressUsd = 0;
+      let availableToWithdrawUsd: number | null = null;
+
+      for (const row of rows) {
+        const status = String(row.status ?? '').trim();
+        const amount = parseRewardooPaymentAmount(row);
+        const balance = Number(String(row.account_balance ?? '').replace(/,/g, ''));
+        if (Number.isFinite(balance) && balance > 0) {
+          availableToWithdrawUsd =
+            availableToWithdrawUsd == null
+              ? roundMoney(balance)
+              : Math.max(availableToWithdrawUsd, roundMoney(balance));
+        }
+
+        if (amount <= 0 && !isRewardooReceivableStatus(status)) continue;
+
+        if (isRewardooReceivableStatus(status) || (!parseRewardooPaidDate(row) && amount > 0 && !isRewardooActualStatus(status))) {
+          paymentInProgressUsd += amount > 0 ? amount : 0;
+          continue;
+        }
+
+        if (!isRewardooActualStatus(status)) continue;
+        if (amount <= 0) continue;
+
+        payments.push(this.toRewardooPaymentLine(row, amount));
+      }
+
+      payments.sort((a, b) =>
+        String(b.paidDate || b.requestDate || '').localeCompare(
+          String(a.paidDate || a.requestDate || ''),
+        ),
+      );
+
+      const paidTotal = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd,
+        paymentInProgressUsd: roundMoney(paymentInProgressUsd),
+        paidInMonthUsd: paidTotal,
+        paidInWindowUsd: paidTotal,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: null,
+        paymentInProgressUsd: 0,
+        paidInMonthUsd: 0,
+        paidInWindowUsd: 0,
+        payments: [],
+        orderSide: emptyOrderSide(),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private toRewardooPaymentLine(
+    row: RewardooPaymentRow,
+    amount: number,
+  ): CommissionPayoutPaymentLine {
+    return {
+      paymentId: row.withdrawal_id != null ? String(row.withdrawal_id) : '',
+      paidDate: parseRewardooPaidDate(row),
+      requestDate: parseRewardooRequestDate(row),
+      amountUsd: roundMoney(amount),
+      status: String(row.status ?? '').trim() || '—',
+      type: row.bank_name
+        ? String(row.bank_name)
+        : row.withdrawal_account
+          ? 'Bank'
+          : '—',
     };
   }
 

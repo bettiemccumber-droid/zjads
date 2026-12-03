@@ -70,17 +70,26 @@ export function parseRewardooPaymentDate(row: RewardooPaymentRow): string | null
   return parseRewardooRequestDate(row) ?? parseRewardooPaidDate(row);
 }
 
-function isRewardooReceivableStatus(status: string): boolean {
+export function isRewardooReceivableStatus(status: string): boolean {
+  const s = status.trim().toLowerCase();
   return (
-    status === 'processing' ||
-    status.includes('pending') ||
-    status.includes('progress') ||
-    status === 'unpaid'
+    s === 'processing' ||
+    s.includes('pending') ||
+    s.includes('progress') ||
+    s === 'unpaid'
   );
 }
 
-function isRewardooActualStatus(status: string): boolean {
-  return status === 'withdrawn' || status === 'paid' || status === 'success' || status === 'successed';
+export function isRewardooActualStatus(status: string): boolean {
+  const s = status.trim().toLowerCase();
+  return s === 'withdrawn' || s === 'paid' || s === 'success' || s === 'successed';
+}
+
+/** 打款金额（佣金 / 提现金额） */
+export function parseRewardooPaymentAmount(row: RewardooPaymentRow): number {
+  return (
+    parseMoney(row.commission) || parseMoney(row.withdrawal_amount) || parseMoney(row.amount)
+  );
 }
 
 function dedupeKey(row: RewardooPaymentRow): string {
@@ -225,8 +234,7 @@ export function aggregateRewardooPaymentsForSettlement(
     const status = String(row.status ?? '').trim().toLowerCase();
     if (status === 'rejected') continue;
 
-    const amount =
-      parseMoney(row.commission) || parseMoney(row.withdrawal_amount) || parseMoney(row.amount);
+    const amount = parseRewardooPaymentAmount(row);
     if (amount <= 0) continue;
 
     if (isRewardooReceivableStatus(status)) {

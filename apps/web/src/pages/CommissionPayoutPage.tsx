@@ -215,10 +215,13 @@ export default function CommissionPayoutPage() {
               onChange={(v) => setMonth(v)}
             />
             <Select
-              style={{ width: 140 }}
+              style={{ width: 160 }}
               value={platform}
               onChange={setPlatform}
-              options={[{ value: 'linkbux', label: 'LinkBux' }]}
+              options={[
+                { value: 'linkbux', label: 'LinkBux' },
+                { value: 'rewardoo', label: 'Rewardoo' },
+              ]}
             />
             {isAdmin && (
               <Select
@@ -289,7 +292,7 @@ export default function CommissionPayoutPage() {
               ) : null}
 
               {!data.accounts.length ? (
-                <Empty description="当前范围没有 LinkBux 渠道账号" />
+                <Empty description={`当前范围没有 ${data.platformName} 渠道账号`} />
               ) : (
                 data.accounts.map((account) => (
                   <AccountSection

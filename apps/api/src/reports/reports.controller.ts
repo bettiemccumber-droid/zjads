@@ -205,7 +205,7 @@ export class ReportsController {
   ) {}
 
   /**
-   * 佣金打款情况（读缓存，快）。已支付按 Paid Date 归月；可提现/在途为时点。
+   * 佣金打款情况（读全量缓存，快）。month 可选，按 Paid Date 筛选。
    * 当前仅 linkbux。
    */
   @Get('commission-payout')
@@ -213,21 +213,21 @@ export class ReportsController {
     @CurrentUser() user: AuthUser,
     @Query() q: CommissionPayoutQuery,
   ) {
-    const month = q.month?.trim() || new Date().toISOString().slice(0, 7);
+    const month = q.month?.trim() || undefined;
     const platform = q.platform?.trim() || 'linkbux';
     const queryUserId = q.userId ? parseInt(q.userId, 10) : undefined;
     return ok(await this.commissionPayout.overview(user, platform, month, queryUserId));
   }
 
   /**
-   * 同步联盟打款写入本地缓存（慢）。完成后下次 GET 直接读库。
+   * 同步联盟全量打款写入本地缓存（慢）。完成后下次 GET 直接读库。
    */
   @Post('commission-payout/sync')
   async commissionPayoutSync(
     @CurrentUser() user: AuthUser,
     @Query() q: CommissionPayoutQuery,
   ) {
-    const month = q.month?.trim() || new Date().toISOString().slice(0, 7);
+    const month = q.month?.trim() || undefined;
     const platform = q.platform?.trim() || 'linkbux';
     const queryUserId = q.userId ? parseInt(q.userId, 10) : undefined;
     return ok(await this.commissionPayout.sync(user, platform, month, queryUserId));

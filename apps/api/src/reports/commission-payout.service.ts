@@ -26,6 +26,9 @@ import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 
 export type CommissionPayoutPlatform = 'linkbux';
 
+/** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
+export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
+
 export interface CommissionPayoutPaymentLine {
   paymentId: string;
   paidDate: string | null;
@@ -95,15 +98,15 @@ export class CommissionPayoutService {
   ) {}
 
   /**
-   * 打开页面：只读本地缓存 + 订单表（快）。无缓存时 accounts 为空提示去同步。
+   * 打开页面：读全量打款缓存（对齐 LB）；month 仅作 Paid Date 可选筛选。
    */
   async overview(
     user: AuthUser,
     platform: string,
-    month: string,
+    month: string | undefined,
     queryUserId?: number,
   ): Promise<CommissionPayoutOverview> {
-    const { code, monthKey, startDate, endDate, accounts } = await this.resolveScope(
+    const { code, filterMonth, startDate, endDate, accounts } = await this.resolveScope(
       user,
       platform,
       month,
@@ -117,7 +120,7 @@ export class CommissionPayoutService {
         : await this.prisma.commissionPayoutSnapshot.findMany({
             where: {
               platformCode: code,
-              month: monthKey,
+              month: COMMISSION_PAYOUT_LATEST_KEY,
               channelAccountId: { in: accountIds },
             },
           });
@@ -142,6 +145,13 @@ export class CommissionPayoutService {
         });
         continue;
       }
+      const allPayments = parsePaymentsJson(snap.paymentsJson);
+      const payments = filterMonth
+        ? allPayments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+        : allPayments;
+      const paidInMonthUsd = filterMonth
+        ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
+        : Number(snap.paidInMonthUsd);
       blocks.push({
         channelAccountId: account.id,
         displayName: account.displayName,
@@ -149,9 +159,9 @@ export class CommissionPayoutService {
         availableToWithdrawUsd:
           snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd),
         paymentInProgressUsd: Number(snap.paymentInProgressUsd),
-        paidInMonthUsd: Number(snap.paidInMonthUsd),
+        paidInMonthUsd,
         paidInWindowUsd: Number(snap.paidInWindowUsd),
-        payments: parsePaymentsJson(snap.paymentsJson),
+        payments,
         orderSide,
         error: snap.lastError || undefined,
         note: snap.note || undefined,
@@ -164,27 +174,34 @@ export class CommissionPayoutService {
           .reduce((a, b) => Math.max(a, b), 0)
       : null;
 
-    return this.composeOverview(code, monthKey, startDate, endDate, blocks, {
-      fromCache: true,
-      lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
-      notes: [
-        '打开页面读本地缓存，不打联盟接口。',
-        '点「同步联盟」才会拉取并覆盖本月打款缓存。',
-        '交易侧账面/pending/拒付始终按本地订单 orderDate 实时汇总。',
-      ],
-    });
+    return this.composeOverview(
+      code,
+      filterMonth || COMMISSION_PAYOUT_LATEST_KEY,
+      startDate,
+      endDate,
+      blocks,
+      {
+        fromCache: true,
+        lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
+        notes: [
+          '默认展示最近同步的全部打款（与 LinkBux Payment Summary 一致）。',
+          '月份为可选筛选，按 Paid Date 过滤列表。',
+          '交易侧账面/pending/拒付按所选月（未选月则用当月）orderDate 实时汇总。',
+        ],
+      },
+    );
   }
 
   /**
-   * 同步联盟打款写入缓存（慢）；完成后返回与 overview 相同结构。
+   * 同步联盟全量打款写入缓存（慢）；与后台 Payment Summary 列表对齐。
    */
   async sync(
     user: AuthUser,
     platform: string,
-    month: string,
+    month: string | undefined,
     queryUserId?: number,
   ): Promise<CommissionPayoutOverview> {
-    const { code, monthKey, startDate, endDate, accounts } = await this.resolveScope(
+    const { code, filterMonth, startDate, endDate, accounts } = await this.resolveScope(
       user,
       platform,
       month,
@@ -194,21 +211,32 @@ export class CommissionPayoutService {
     const blocks: CommissionPayoutAccountBlock[] = [];
     const syncedAt = new Date();
     for (const account of accounts) {
-      const block = await this.buildLinkbuxAccount(account, monthKey, startDate, endDate);
-      blocks.push(block);
+      const block = await this.buildLinkbuxAccountLatest(account);
+      const payments = filterMonth
+        ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+        : block.payments;
+      const viewBlock: CommissionPayoutAccountBlock = {
+        ...block,
+        payments,
+        paidInMonthUsd: filterMonth
+          ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
+          : block.paidInMonthUsd,
+        orderSide: await this.orderSideForAccount(account.id, startDate, endDate),
+      };
+      blocks.push(viewBlock);
       await this.prisma.commissionPayoutSnapshot.upsert({
         where: {
           channelAccountId_platformCode_month: {
             channelAccountId: account.id,
             platformCode: code,
-            month: monthKey,
+            month: COMMISSION_PAYOUT_LATEST_KEY,
           },
         },
         create: {
           ownerUserId: account.ownerUserId,
           platformCode: code,
           channelAccountId: account.id,
-          month: monthKey,
+          month: COMMISSION_PAYOUT_LATEST_KEY,
           availableToWithdrawUsd: block.availableToWithdrawUsd,
           paymentInProgressUsd: block.paymentInProgressUsd,
           paidInMonthUsd: block.paidInMonthUsd,
@@ -232,31 +260,37 @@ export class CommissionPayoutService {
       });
     }
 
-    return this.composeOverview(code, monthKey, startDate, endDate, blocks, {
-      fromCache: false,
-      lastSyncedAt: syncedAt.toISOString(),
-      notes: [
-        '已从联盟同步并写入本地缓存。',
-        '之后打开本月页面将直接读库，无需再等。',
-      ],
-    });
+    return this.composeOverview(
+      code,
+      filterMonth || COMMISSION_PAYOUT_LATEST_KEY,
+      startDate,
+      endDate,
+      blocks,
+      {
+        fromCache: false,
+        lastSyncedAt: syncedAt.toISOString(),
+        notes: [
+          '已从联盟同步全量打款并写入本地缓存。',
+          '之后打开页面将直接读库，无需再等。',
+        ],
+      },
+    );
   }
 
   private async resolveScope(
     user: AuthUser,
     platform: string,
-    month: string,
+    month: string | undefined,
     queryUserId?: number,
   ) {
     const code = (platform || '').trim().toLowerCase();
     if (code !== 'linkbux') {
       throw new BadRequestException('目前仅支持 LinkBux，其它平台后续按同样口径接入');
     }
-    const monthKey = month.trim();
-    if (!/^\d{4}-\d{2}$/.test(monthKey)) {
-      throw new BadRequestException('month 格式须为 YYYY-MM');
-    }
-    const { startDate, endDate } = monthToDateRange(monthKey);
+    const raw = (month || '').trim();
+    const filterMonth = /^\d{4}-\d{2}$/.test(raw) ? raw : null;
+    const orderMonth = filterMonth || new Date().toISOString().slice(0, 7);
+    const { startDate, endDate } = monthToDateRange(orderMonth);
     const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
     const accounts = await this.prisma.channelAccount.findMany({
       where: {
@@ -266,7 +300,13 @@ export class CommissionPayoutService {
       },
       orderBy: [{ affiliateAlias: 'asc' }, { id: 'asc' }],
     });
-    return { code: code as CommissionPayoutPlatform, monthKey, startDate, endDate, accounts };
+    return {
+      code: code as CommissionPayoutPlatform,
+      filterMonth,
+      startDate,
+      endDate,
+      accounts,
+    };
   }
 
   private composeOverview(
@@ -314,19 +354,21 @@ export class CommissionPayoutService {
     };
   }
 
-  private async buildLinkbuxAccount(
-    account: {
-      id: number;
-      displayName: string;
-      affiliateAlias: string;
-      credentialsEnc: string;
-      ownerUserId: number;
-    },
-    month: string,
-    startDate: string,
-    endDate: string,
-  ): Promise<CommissionPayoutAccountBlock> {
-    const orderSide = await this.orderSideForAccount(account.id, startDate, endDate);
+  /**
+   * 拉取近期多月 Paid Date 打款，合成与 LB Payment Summary 类似的全量列表。
+   */
+  private async buildLinkbuxAccountLatest(account: {
+    id: number;
+    displayName: string;
+    affiliateAlias: string;
+    credentialsEnc: string;
+    ownerUserId: number;
+  }): Promise<CommissionPayoutAccountBlock> {
+    const today = new Date().toISOString().slice(0, 10);
+    const orderMonth = today.slice(0, 7);
+    const { startDate: orderStart, endDate: orderEnd } = monthToDateRange(orderMonth);
+    const orderSide = await this.orderSideForAccount(account.id, orderStart, orderEnd);
+
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
       const token = cred.apiToken?.trim();
@@ -347,69 +389,51 @@ export class CommissionPayoutService {
 
       const cards = await this.fetchLinkbuxSummaryCards(token);
       const notes: string[] = [];
-
-      /**
-       * 主路径：Payment Details（merchant_commission）按 paid_date。
-       * 渠道 Tools Token 对订单/结算明细可用；Payment Summary 列表接口常报 -1001。
-       */
+      const months = listRecentMonths(today, 12);
       let detailRows: LinkbuxMerchantCommissionRow[] = [];
       let detailError = '';
-      try {
-        const validationBegin = linkbuxValidationBeginDate(endDate);
-        const paidRows = await fetchLinkbuxMerchantCommissionsByPaidDate(
-          token,
-          validationBegin,
-          endDate,
-          startDate,
-          endDate,
-        );
-        let validationRows: LinkbuxMerchantCommissionRow[] = [];
+
+      for (const m of months) {
+        const { startDate, endDate } = monthToDateRange(m);
         try {
-          validationRows = await fetchLinkbuxMerchantCommissions(
+          const validationBegin = linkbuxValidationBeginDate(endDate);
+          const paidRows = await fetchLinkbuxMerchantCommissionsByPaidDate(
             token,
             validationBegin,
             endDate,
+            startDate,
+            endDate,
           );
-        } catch {
-          validationRows = [];
+          detailRows.push(...paidRows);
+        } catch (err) {
+          detailError = err instanceof Error ? err.message : String(err);
         }
-        detailRows = dedupeLinkbuxMerchantCommissionRows([...paidRows, ...validationRows]);
-      } catch (err) {
-        detailError = err instanceof Error ? err.message : String(err);
       }
+      detailRows = dedupeLinkbuxMerchantCommissionRows(detailRows);
 
-      const fromDetails = this.paymentsFromMerchantCommissions(detailRows, month);
+      /** 不按月过滤，保留全部有 paid_date 的打款 */
+      const fromDetails = this.paymentsFromMerchantCommissions(detailRows, null);
       let paymentInProgressUsd = fromDetails.paymentInProgressUsd;
-
-      /**
-       * 有 payment_id 时按整笔付款重拉明细汇总金额，对齐后台 Payment Summary 单笔金额。
-       * 仅按 paid_date 窗口加总 sale_comm 可能偏大（跨批/重复行）。
-       */
-      let monthPayments = await this.refinePaidPaymentsByPaymentId(
+      let payments = await this.refinePaidPaymentsByPaymentId(
         token,
         fromDetails.payments,
         notes,
       );
-      let paidInMonthUsd = roundMoney(monthPayments.reduce((s, p) => s + p.amountUsd, 0));
 
-      /** 辅路径：付款历史列表金额优先（与后台 Summary 表一致）；失败不挡主路径 */
       try {
-        const windowBegin = shiftDays(startDate, -62);
-        const paymentRows = await fetchLinkbuxPayments(token, windowBegin, endDate);
+        const windowBegin = shiftDays(today, -400);
+        const paymentRows = await fetchLinkbuxPayments(token, windowBegin, today);
         const historyLines = paymentRows
           .map((row) => this.toPaymentLine(row))
           .filter((line) => line.amountUsd > 0);
-        const histPaid = historyLines.filter(
-          (p) => isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`),
-        );
+        const histPaid = historyLines.filter((p) => isLinkbuxPaidStatus(p.status));
         const histPending = roundMoney(
           historyLines
             .filter((p) => linkbuxIsPendingPaymentStatus(p.status))
             .reduce((s, p) => s + p.amountUsd, 0),
         );
         if (histPaid.length) {
-          monthPayments = this.mergePreferHistoryAmounts(monthPayments, histPaid);
-          paidInMonthUsd = roundMoney(monthPayments.reduce((s, p) => s + p.amountUsd, 0));
+          payments = this.mergePreferHistoryAmounts(payments, histPaid);
         }
         if (histPending > paymentInProgressUsd) {
           paymentInProgressUsd = histPending;
@@ -429,7 +453,9 @@ export class CommissionPayoutService {
         paymentInProgressUsd = roundMoney(cards.paymentInProgressUsd);
       }
 
-      if (detailError && monthPayments.length === 0 && paidInMonthUsd <= 0) {
+      const paidTotal = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
+
+      if (detailError && payments.length === 0 && paidTotal <= 0) {
         return {
           channelAccountId: account.id,
           displayName: account.displayName,
@@ -451,7 +477,7 @@ export class CommissionPayoutService {
         };
       }
 
-      monthPayments = [...monthPayments].sort((a, b) =>
+      payments = [...payments].sort((a, b) =>
         String(b.paidDate || b.requestDate || '').localeCompare(
           String(a.paidDate || a.requestDate || ''),
         ),
@@ -466,12 +492,12 @@ export class CommissionPayoutService {
             ? roundMoney(cards.availableToWithdrawUsd)
             : null,
         paymentInProgressUsd,
-        paidInMonthUsd,
+        paidInMonthUsd: paidTotal,
         paidInWindowUsd:
           cards.totalCommissionPaidUsd != null && cards.totalCommissionPaidUsd > 0
             ? roundMoney(cards.totalCommissionPaidUsd)
-            : paidInMonthUsd,
-        payments: monthPayments,
+            : paidTotal,
+        payments,
         orderSide,
         note: notes.join(' ') || undefined,
       };
@@ -512,9 +538,13 @@ export class CommissionPayoutService {
   /**
    * 从 merchant_commission 明细按 payment_id + paid_date 合成打款行（初值，金额稍后可按整笔校正）。
    */
+  /**
+   * 从 merchant_commission 明细按 payment_id + paid_date 合成打款行。
+   * @param monthPrefix YYYY-MM；传 null 表示不过滤月份（全量）。
+   */
   private paymentsFromMerchantCommissions(
     rows: LinkbuxMerchantCommissionRow[],
-    month: string,
+    monthPrefix: string | null,
   ): {
     paidInMonthUsd: number;
     paymentInProgressUsd: number;
@@ -534,7 +564,7 @@ export class CommissionPayoutService {
           : '';
 
       if (paidDate) {
-        if (!paidDate.startsWith(`${month}-`)) continue;
+        if (monthPrefix && !paidDate.startsWith(`${monthPrefix}-`)) continue;
         const key = paymentId || `no-pid|${paidDate}`;
         const prev = paidBuckets.get(key);
         if (prev) {
@@ -731,6 +761,20 @@ function shiftDays(ymd: string, delta: number): string {
   const d = new Date(`${ymd}T12:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + delta);
   return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 从 endYmd 往前连续 count 个自然月（含当月），YYYY-MM 列表。
+ */
+function listRecentMonths(endYmd: string, count: number): string[] {
+  const end = new Date(`${endYmd.slice(0, 7)}-01T12:00:00.000Z`);
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date(end);
+    d.setUTCMonth(d.getUTCMonth() - i);
+    out.push(d.toISOString().slice(0, 7));
+  }
+  return out;
 }
 
 function parseLbMoney(v: unknown): number {

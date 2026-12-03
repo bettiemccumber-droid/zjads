@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
@@ -87,12 +87,13 @@ function fmtSyncedAt(iso: string | null | undefined) {
 }
 
 /**
- * 佣金打款情况：打开读缓存；「同步联盟」才打外部接口并落库。
+ * 佣金打款：默认全量列表（对齐 LB）；月份可选筛 Paid Date。
  */
 export default function CommissionPayoutPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
-  const [month, setMonth] = useState<Dayjs>(() => dayjs().startOf('month'));
+  /** null = 不按月筛选，展示全部已缓存打款 */
+  const [month, setMonth] = useState<Dayjs | null>(null);
   const [platform, setPlatform] = useState('linkbux');
   const [scopeUserId, setScopeUserId] = useState<number | null>(null);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
@@ -100,11 +101,11 @@ export default function CommissionPayoutPage() {
   const [syncing, setSyncing] = useState(false);
   const [data, setData] = useState<PayoutOverview | null>(null);
 
-  const monthStr = month.format('YYYY-MM');
+  const monthStr = month ? month.format('YYYY-MM') : undefined;
 
   useEffect(() => {
     if (!isAdmin) return;
-    const y = month.year();
+    const y = dayjs().year();
     void api
       .get<ApiResult<Array<{ id: number; username: string; isActive: boolean }>>>('/admin/users/summary', {
         params: { startDate: `${y}-01-01`, endDate: `${y}-12-31` },
@@ -118,18 +119,15 @@ export default function CommissionPayoutPage() {
       .catch(() => {
         /* 管理员员工列表失败不阻塞本页 */
       });
-  }, [isAdmin, month]);
+  }, [isAdmin]);
 
   const buildParams = useCallback(() => {
-    const params: Record<string, string> = {
-      platform,
-      month: monthStr,
-    };
+    const params: Record<string, string> = { platform };
+    if (monthStr) params.month = monthStr;
     if (scopeUserId != null) params.userId = String(scopeUserId);
     return params;
   }, [monthStr, platform, scopeUserId]);
 
-  /** 快载：只读本地缓存 */
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -153,21 +151,20 @@ export default function CommissionPayoutPage() {
     }
   }, [buildParams]);
 
-  /** 同步联盟：慢，写入缓存后刷新展示 */
   const sync = useCallback(async () => {
     setSyncing(true);
     try {
       const { data: res } = await api.post<ApiResult<PayoutOverview>>(
         '/reports/commission-payout/sync',
         null,
-        { params: buildParams(), timeout: 180_000 },
+        { params: buildParams(), timeout: 300_000 },
       );
       if (!res.success) {
         message.error(res.message || '同步失败');
         return;
       }
       setData(res.data);
-      message.success('已同步并写入本地缓存');
+      message.success('已同步打款列表并写入本地缓存');
     } catch (error) {
       const raw =
         typeof error === 'object' && error && 'response' in error
@@ -183,9 +180,11 @@ export default function CommissionPayoutPage() {
     void load();
   }, [load]);
 
-  const needsSync =
-    !!data?.accounts.length &&
-    data.accounts.every((a) => !a.payments.length && (a.note?.includes('尚未同步') || !data.lastSyncedAt));
+  const needsSync = !!data && !data.lastSyncedAt;
+  const allPayments = useMemo(
+    () => (data?.accounts ?? []).flatMap((a) => a.payments),
+    [data],
+  );
 
   return (
     <div style={{ maxWidth: 1100, margin: '0 auto' }}>
@@ -204,15 +203,16 @@ export default function CommissionPayoutPage() {
               佣金打款
             </Typography.Title>
             <Typography.Text type="secondary">
-              打开读本地缓存 · 仅「同步联盟」才访问外部接口
+              默认展示全部打款（对齐 LinkBux）· 月份可选筛选
             </Typography.Text>
           </div>
           <Space wrap>
             <DatePicker
               picker="month"
               value={month}
-              allowClear={false}
-              onChange={(v) => v && setMonth(v)}
+              allowClear
+              placeholder="全部月份"
+              onChange={(v) => setMonth(v)}
             />
             <Select
               style={{ width: 140 }}
@@ -249,40 +249,34 @@ export default function CommissionPayoutPage() {
         <Spin spinning={loading || syncing}>
           {data ? (
             <Space direction="vertical" size={20} style={{ width: '100%' }}>
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                  alignItems: 'center',
-                }}
-              >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
                 <Tag color={data.fromCache ? 'blue' : 'green'}>
                   {data.fromCache ? '本地缓存' : '刚刚同步'}
                 </Tag>
                 <Typography.Text type="secondary">
                   上次同步：{fmtSyncedAt(data.lastSyncedAt)}
                 </Typography.Text>
-                {needsSync ? (
-                  <Tag color="orange">本月尚未同步，请点「同步联盟」</Tag>
-                ) : null}
+                {monthStr ? <Tag>筛选 {monthStr}</Tag> : <Tag>全部打款</Tag>}
+                {needsSync ? <Tag color="orange">尚未同步，请点「同步联盟」</Tag> : null}
               </div>
 
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
                   gap: 12,
                 }}
               >
-                <MetricTile label="可提现（时点）" value={fmtUsd(data.totals.availableToWithdrawUsd)} />
+                <MetricTile label="可提现" value={fmtUsd(data.totals.availableToWithdrawUsd)} />
                 <MetricTile label="在途" value={fmtUsd(data.totals.paymentInProgressUsd)} />
                 <MetricTile
-                  label="本月已支付"
-                  value={fmtUsd(data.totals.paidInMonthUsd)}
+                  label="累计已支付"
+                  value={fmtUsd(data.totals.paidInWindowUsd)}
                   emphasize
                 />
-                <MetricTile label="累计已支付" value={fmtUsd(data.totals.paidInWindowUsd)} />
+                {monthStr ? (
+                  <MetricTile label={`${monthStr} 已支付`} value={fmtUsd(data.totals.paidInMonthUsd)} />
+                ) : null}
               </div>
 
               <div
@@ -294,9 +288,9 @@ export default function CommissionPayoutPage() {
                 }}
               >
                 <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                  交易侧对照（orderDate · 实时）· 账面 {fmtUsd(data.totals.bookUsd)} · approved{' '}
-                  {fmtUsd(data.totals.approvedUsd)} · pending {fmtUsd(data.totals.pendingUsd)} · 拒付{' '}
-                  {fmtUsd(data.totals.rejectedUsd)}
+                  交易侧对照（orderDate · {monthStr || '当月'}）· 账面 {fmtUsd(data.totals.bookUsd)} ·
+                  approved {fmtUsd(data.totals.approvedUsd)} · pending {fmtUsd(data.totals.pendingUsd)} ·
+                  拒付 {fmtUsd(data.totals.rejectedUsd)}
                 </Typography.Text>
               </div>
 
@@ -304,8 +298,8 @@ export default function CommissionPayoutPage() {
                 <Alert
                   type="info"
                   showIcon
-                  message="首次或换月请同步一次"
-                  description="同步会调用联盟接口并写入数据库，可能需要一两分钟。之后打开本月几乎秒开。"
+                  message="先同步一次即可"
+                  description="同步会拉取近期打款列表并写入数据库（可能要一两分钟）。之后打开页面直接显示，与 LinkBux 后台列表一致。"
                 />
               ) : null}
 
@@ -313,9 +307,22 @@ export default function CommissionPayoutPage() {
                 <Empty description="当前范围没有 LinkBux 渠道账号" />
               ) : (
                 data.accounts.map((account) => (
-                  <AccountSection key={account.channelAccountId} account={account} />
+                  <AccountSection
+                    key={account.channelAccountId}
+                    account={account}
+                    monthFilter={monthStr}
+                    hidePayments={data.accounts.length > 1}
+                  />
                 ))
               )}
+
+              {data.accounts.length === 1 ? null : allPayments.length > 0 ? (
+                <PaymentTable
+                  title="打款明细"
+                  payments={allPayments}
+                  emptyText="暂无打款明细"
+                />
+              ) : null}
             </Space>
           ) : (
             !loading && <Empty description="暂无数据" />
@@ -354,8 +361,13 @@ function MetricTile(props: { label: string; value: string; emphasize?: boolean }
   );
 }
 
-function AccountSection(props: { account: AccountBlock }) {
-  const { account } = props;
+function AccountSection(props: {
+  account: AccountBlock;
+  monthFilter?: string;
+  /** 多账号时明细在下方合并表展示 */
+  hidePayments?: boolean;
+}) {
+  const { account, monthFilter, hidePayments } = props;
   return (
     <section
       style={{
@@ -384,7 +396,8 @@ function AccountSection(props: { account: AccountBlock }) {
           {account.error ? <Tag color="error">异常</Tag> : null}
         </Space>
         <Typography.Text type="secondary" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          本月已付 {fmtUsd(account.paidInMonthUsd)}
+          {monthFilter ? `${monthFilter} 已付 ` : '列表合计 '}
+          {fmtUsd(monthFilter ? account.paidInMonthUsd : account.paidInWindowUsd)}
         </Typography.Text>
       </div>
 
@@ -401,7 +414,7 @@ function AccountSection(props: { account: AccountBlock }) {
           />
         ) : null}
 
-        <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
+        <Row gutter={[16, 12]} style={{ marginBottom: hidePayments ? 0 : 16 }}>
           <Col xs={12} sm={6}>
             <MiniStat label="可提现" value={fmtUsd(account.availableToWithdrawUsd)} />
           </Col>
@@ -409,7 +422,7 @@ function AccountSection(props: { account: AccountBlock }) {
             <MiniStat label="在途" value={fmtUsd(account.paymentInProgressUsd)} />
           </Col>
           <Col xs={12} sm={6}>
-            <MiniStat label="本月已支付" value={fmtUsd(account.paidInMonthUsd)} />
+            <MiniStat label="累计已支付" value={fmtUsd(account.paidInWindowUsd)} />
           </Col>
           <Col xs={12} sm={6}>
             <MiniStat
@@ -419,38 +432,71 @@ function AccountSection(props: { account: AccountBlock }) {
           </Col>
         </Row>
 
-        <Table
-          size="small"
-          rowKey={(r) => `${r.paymentId}|${r.paidDate}|${r.amountUsd}|${r.status}`}
-          pagination={false}
-          dataSource={account.payments}
-          locale={{ emptyText: '本月暂无打款明细' }}
-          columns={[
-            { title: 'Payment ID', dataIndex: 'paymentId', render: (v: string) => v || '—' },
-            { title: 'Paid Date', dataIndex: 'paidDate', render: (v: string | null) => v || '—' },
-            { title: 'Request Date', dataIndex: 'requestDate', render: (v: string | null) => v || '—' },
-            {
-              title: '金额',
-              dataIndex: 'amountUsd',
-              align: 'right',
-              render: (v: number) => (
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtUsd(v)}</span>
-              ),
-            },
-            {
-              title: '状态',
-              dataIndex: 'status',
-              render: (v: string) => (
-                <Tag color={/paid/i.test(v) ? 'success' : /pending|progress/i.test(v) ? 'processing' : 'default'}>
-                  {v}
-                </Tag>
-              ),
-            },
-            { title: '类型', dataIndex: 'type' },
-          ]}
-        />
+        {!hidePayments ? (
+          <PaymentTable
+            payments={account.payments}
+            emptyText={monthFilter ? '该月暂无打款明细' : '暂无打款明细'}
+          />
+        ) : null}
       </div>
     </section>
+  );
+}
+
+function PaymentTable(props: {
+  payments: PaymentLine[];
+  emptyText: string;
+  title?: string;
+}) {
+  return (
+    <div
+      style={
+        props.title
+          ? {
+              borderRadius: 12,
+              border: '1px solid rgba(0,0,0,0.06)',
+              background: '#fff',
+              padding: 18,
+            }
+          : undefined
+      }
+    >
+      {props.title ? (
+        <Typography.Text strong style={{ display: 'block', marginBottom: 12 }}>
+          {props.title}
+        </Typography.Text>
+      ) : null}
+      <Table
+        size="small"
+        rowKey={(r) => `${r.paymentId}|${r.paidDate}|${r.amountUsd}|${r.status}`}
+        pagination={props.payments.length > 10 ? { pageSize: 10 } : false}
+        dataSource={props.payments}
+        locale={{ emptyText: props.emptyText }}
+        columns={[
+          { title: 'Payment ID', dataIndex: 'paymentId', render: (v: string) => v || '—' },
+          { title: 'Paid Date', dataIndex: 'paidDate', render: (v: string | null) => v || '—' },
+          { title: 'Request Date', dataIndex: 'requestDate', render: (v: string | null) => v || '—' },
+          {
+            title: '金额',
+            dataIndex: 'amountUsd',
+            align: 'right',
+            render: (v: number) => (
+              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtUsd(v)}</span>
+            ),
+          },
+          {
+            title: '状态',
+            dataIndex: 'status',
+            render: (v: string) => (
+              <Tag color={/paid/i.test(v) ? 'success' : /pending|progress/i.test(v) ? 'processing' : 'default'}>
+                {v}
+              </Tag>
+            ),
+          },
+          { title: '类型', dataIndex: 'type' },
+        ]}
+      />
+    </div>
   );
 }
 

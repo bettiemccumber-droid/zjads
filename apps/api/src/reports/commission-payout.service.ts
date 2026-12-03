@@ -6,6 +6,7 @@ import {
   dedupeLinkbuxMerchantCommissionRows,
   fetchLinkbuxMerchantCommissions,
   fetchLinkbuxMerchantCommissionsByPaidDate,
+  fetchLinkbuxMerchantCommissionsByPaymentId,
   linkbuxValidationBeginDate,
   type LinkbuxMerchantCommissionRow,
 } from '../collectors/linkbux-payment-details.util';
@@ -224,34 +225,37 @@ export class CommissionPayoutService {
       }
 
       const fromDetails = this.paymentsFromMerchantCommissions(detailRows, month);
-      let paidInMonthUsd = fromDetails.paidInMonthUsd;
       let paymentInProgressUsd = fromDetails.paymentInProgressUsd;
-      let monthPayments = fromDetails.payments;
 
-      /** 辅路径：付款历史列表（能通才用；失败不挡主路径） */
+      /**
+       * 有 payment_id 时按整笔付款重拉明细汇总金额，对齐后台 Payment Summary 单笔金额。
+       * 仅按 paid_date 窗口加总 sale_comm 可能偏大（跨批/重复行）。
+       */
+      let monthPayments = await this.refinePaidPaymentsByPaymentId(
+        token,
+        fromDetails.payments,
+        notes,
+      );
+      let paidInMonthUsd = roundMoney(monthPayments.reduce((s, p) => s + p.amountUsd, 0));
+
+      /** 辅路径：付款历史列表金额优先（与后台 Summary 表一致）；失败不挡主路径 */
       try {
         const windowBegin = shiftDays(startDate, -62);
         const paymentRows = await fetchLinkbuxPayments(token, windowBegin, endDate);
         const historyLines = paymentRows
           .map((row) => this.toPaymentLine(row))
           .filter((line) => line.amountUsd > 0);
-        const histPaidMonth = roundMoney(
-          historyLines
-            .filter((p) => isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`))
-            .reduce((s, p) => s + p.amountUsd, 0),
+        const histPaid = historyLines.filter(
+          (p) => isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`),
         );
         const histPending = roundMoney(
           historyLines
             .filter((p) => linkbuxIsPendingPaymentStatus(p.status))
             .reduce((s, p) => s + p.amountUsd, 0),
         );
-        if (histPaidMonth > paidInMonthUsd) {
-          paidInMonthUsd = histPaidMonth;
-          monthPayments = historyLines.filter(
-            (p) =>
-              (isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`)) ||
-              linkbuxIsPendingPaymentStatus(p.status),
-          );
+        if (histPaid.length) {
+          monthPayments = this.mergePreferHistoryAmounts(monthPayments, histPaid);
+          paidInMonthUsd = roundMoney(monthPayments.reduce((s, p) => s + p.amountUsd, 0));
         }
         if (histPending > paymentInProgressUsd) {
           paymentInProgressUsd = histPending;
@@ -260,7 +264,7 @@ export class CommissionPayoutService {
         const msg = err instanceof Error ? err.message : String(err);
         if (/token|1001|1002/i.test(msg)) {
           notes.push(
-            'Payment Summary 列表接口不可用（渠道 Token 通常只能拉结算明细）。本月已支付改按 Payment Details 的 paid_date 汇总。',
+            'Payment Summary 列表接口不可用；已支付金额按 payment_id 整笔明细汇总（对齐后台单笔）。',
           );
         } else {
           notes.push(`付款历史列表未取到：${msg}`);
@@ -352,7 +356,7 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 从 merchant_commission 明细按 payment_id + paid_date 合成打款行。
+   * 从 merchant_commission 明细按 payment_id + paid_date 合成打款行（初值，金额稍后可按整笔校正）。
    */
   private paymentsFromMerchantCommissions(
     rows: LinkbuxMerchantCommissionRow[],
@@ -377,10 +381,11 @@ export class CommissionPayoutService {
 
       if (paidDate) {
         if (!paidDate.startsWith(`${month}-`)) continue;
-        const key = `${paymentId || 'no-pid'}|${paidDate}`;
+        const key = paymentId || `no-pid|${paidDate}`;
         const prev = paidBuckets.get(key);
         if (prev) {
           prev.amountUsd = roundMoney(prev.amountUsd + amount);
+          if (!prev.requestDate && settlementDate) prev.requestDate = settlementDate;
         } else {
           paidBuckets.set(key, {
             paymentId,
@@ -407,6 +412,89 @@ export class CommissionPayoutService {
       paymentInProgressUsd: roundMoney(paymentInProgressUsd),
       payments,
     };
+  }
+
+  /**
+   * 用 payment_id 整笔明细重算金额，对齐后台 Payment Summary 单笔。
+   */
+  private async refinePaidPaymentsByPaymentId(
+    token: string,
+    payments: CommissionPayoutPaymentLine[],
+    notes: string[],
+  ): Promise<CommissionPayoutPaymentLine[]> {
+    const out: CommissionPayoutPaymentLine[] = [];
+    for (const line of payments) {
+      if (!line.paymentId) {
+        out.push(line);
+        continue;
+      }
+      try {
+        const batch = dedupeLinkbuxMerchantCommissionRows(
+          await fetchLinkbuxMerchantCommissionsByPaymentId(token, line.paymentId),
+        );
+        const sum = roundMoney(
+          batch.reduce((s, row) => s + parseLbMoney(row.sale_comm), 0),
+        );
+        let paidDate = line.paidDate;
+        let requestDate = line.requestDate;
+        for (const row of batch) {
+          const p = parseLbYmd(row.paid_date);
+          const s = parseLbYmd(row.settlement_date);
+          if (p && (!paidDate || p > paidDate)) paidDate = p;
+          if (s && !requestDate) requestDate = s;
+        }
+        if (sum > 0 && Math.abs(sum - line.amountUsd) >= 0.01) {
+          notes.push(
+            `Payment ${line.paymentId}：明细窗口加总 $${line.amountUsd.toFixed(2)}，整笔校正为 $${sum.toFixed(2)}。`,
+          );
+        }
+        out.push({
+          ...line,
+          amountUsd: sum > 0 ? sum : line.amountUsd,
+          paidDate: paidDate ?? line.paidDate,
+          requestDate: requestDate ?? line.requestDate,
+          status: 'Paid',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        notes.push(`Payment ${line.paymentId} 整笔重拉失败，沿用明细加总：${msg}`);
+        out.push(line);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 付款历史有同 payment_id 时，金额以历史为准（后台 Summary 表）。
+   */
+  private mergePreferHistoryAmounts(
+    detailLines: CommissionPayoutPaymentLine[],
+    historyPaid: CommissionPayoutPaymentLine[],
+  ): CommissionPayoutPaymentLine[] {
+    const byId = new Map(
+      historyPaid.filter((p) => p.paymentId).map((p) => [p.paymentId, p] as const),
+    );
+    const used = new Set<string>();
+    const merged: CommissionPayoutPaymentLine[] = detailLines.map((line) => {
+      if (!line.paymentId) return line;
+      const hist = byId.get(line.paymentId);
+      if (!hist) return line;
+      used.add(line.paymentId);
+      return {
+        ...line,
+        amountUsd: hist.amountUsd,
+        paidDate: hist.paidDate ?? line.paidDate,
+        requestDate: hist.requestDate ?? line.requestDate,
+        status: hist.status || line.status,
+        type: hist.type !== '—' ? hist.type : line.type,
+      };
+    });
+    for (const hist of historyPaid) {
+      if (!hist.paymentId || used.has(hist.paymentId)) continue;
+      if (detailLines.some((d) => !d.paymentId && d.paidDate === hist.paidDate)) continue;
+      merged.push(hist);
+    }
+    return merged;
   }
 
   /**

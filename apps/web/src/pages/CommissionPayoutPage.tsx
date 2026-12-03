@@ -228,8 +228,12 @@ export default function CommissionPayoutPage() {
               options={[
                 { value: 'linkbux', label: 'LinkBux' },
                 { value: 'rewardoo', label: 'Rewardoo' },
+                { value: 'linkhaitao', label: 'LinkHaitao' },
                 { value: 'partnermatic', label: 'PartnerMatic' },
                 { value: 'ultrainfluence', label: 'UltraInfluence' },
+                { value: 'famesta', label: 'Famesta' },
+                { value: 'collabglow', label: 'CollabGlow' },
+                { value: 'brandsparkhub', label: 'Brandsparkhub' },
               ]}
             />
             {isAdmin && (

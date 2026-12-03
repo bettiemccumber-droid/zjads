@@ -31,6 +31,10 @@ import {
 } from '../collectors/rewardoo-payments.util';
 import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
+import { fetchFamestaPaymentSummary } from '../collectors/famesta-payments.util';
+import { fetchCollabglowPaymentSummary } from '../collectors/collabglow-payments.util';
+import { fetchBrandsparkhubPaymentSummary } from '../collectors/brandsparkhub-payments.util';
+import { fetchLinkhaitaoPaymentSummary } from '../collectors/linkhaitao-payments.util';
 import {
   splitNetworkV2SummaryForPayout,
   type NetworkV2PaymentSummaryRow,
@@ -43,19 +47,38 @@ import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 export type CommissionPayoutPlatform =
   | 'linkbux'
   | 'rewardoo'
+  | 'linkhaitao'
   | 'partnermatic'
-  | 'ultrainfluence';
+  | 'ultrainfluence'
+  | 'famesta'
+  | 'collabglow'
+  | 'brandsparkhub';
 
 const PLATFORM_NAMES: Record<CommissionPayoutPlatform, string> = {
   linkbux: 'LinkBux',
   rewardoo: 'Rewardoo',
+  linkhaitao: 'LinkHaitao',
   partnermatic: 'PartnerMatic',
   ultrainfluence: 'UltraInfluence',
+  famesta: 'Famesta',
+  collabglow: 'CollabGlow',
+  brandsparkhub: 'Brandsparkhub',
 };
 
+/** V2 系：Payment Summary → 打款列表（可提现字段 API 未暴露） */
 const V2_SUMMARY_PLATFORMS = new Set<CommissionPayoutPlatform>([
+  'linkhaitao',
   'partnermatic',
   'ultrainfluence',
+  'famesta',
+  'collabglow',
+  'brandsparkhub',
+]);
+
+const SUPPORTED_PAYOUT_PLATFORMS = new Set<string>([
+  'linkbux',
+  'rewardoo',
+  ...V2_SUMMARY_PLATFORMS,
 ]);
 
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
@@ -119,7 +142,7 @@ export interface CommissionPayoutOverview {
 }
 
 /**
- * 佣金打款情况：按平台实现。当前 LB / RW / PM / UI。
+ * 佣金打款情况：LB / RW + V2 系（LH/PM/UI/FS/CG/BSH）。
  * 已结算按 Payment Paid Date 归月；可提现/在途为时点快照。
  */
 @Injectable()
@@ -466,14 +489,9 @@ export class CommissionPayoutService {
     queryUserId?: number,
   ) {
     const code = (platform || '').trim().toLowerCase();
-    if (
-      code !== 'linkbux' &&
-      code !== 'rewardoo' &&
-      code !== 'partnermatic' &&
-      code !== 'ultrainfluence'
-    ) {
+    if (!SUPPORTED_PAYOUT_PLATFORMS.has(code)) {
       throw new BadRequestException(
-        '目前支持 LinkBux、Rewardoo、PartnerMatic、UltraInfluence，其它平台后续接入',
+        `目前支持 ${Object.values(PLATFORM_NAMES).join('、')}，其它平台后续接入`,
       );
     }
     const raw = (month || '').trim();
@@ -616,10 +634,21 @@ export class CommissionPayoutService {
     rangeBegin: string,
     rangeEnd: string,
   ): Promise<NetworkV2PaymentSummaryRow[]> {
-    if (code === 'ultrainfluence') {
-      return fetchUltrainfluencePaymentSummary(token, rangeBegin, rangeEnd);
+    switch (code) {
+      case 'linkhaitao':
+        return fetchLinkhaitaoPaymentSummary(token, rangeBegin, rangeEnd);
+      case 'ultrainfluence':
+        return fetchUltrainfluencePaymentSummary(token, rangeBegin, rangeEnd);
+      case 'famesta':
+        return fetchFamestaPaymentSummary(token, rangeBegin, rangeEnd);
+      case 'collabglow':
+        return fetchCollabglowPaymentSummary(token, rangeBegin, rangeEnd);
+      case 'brandsparkhub':
+        return fetchBrandsparkhubPaymentSummary(token, rangeBegin, rangeEnd);
+      case 'partnermatic':
+      default:
+        return fetchPartnermaticPaymentSummary(token, rangeBegin, rangeEnd);
     }
-    return fetchPartnermaticPaymentSummary(token, rangeBegin, rangeEnd);
   }
 
   /**

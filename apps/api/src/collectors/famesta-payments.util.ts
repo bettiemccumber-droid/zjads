@@ -1,6 +1,7 @@
 import {
   aggregateNetworkV2PaymentSummaryForSettlement,
   fetchNetworkV2PaymentSummaryForRange,
+  splitNetworkV2SummaryForPayout,
 } from './network-v2-payment-summary.util';
 
 const FS_SUMMARY_CONFIG = {
@@ -9,6 +10,9 @@ const FS_SUMMARY_CONFIG = {
   networkLabel: 'Famesta',
 };
 
+/**
+ * 拉取 Famesta Payment Summary
+ */
 export const fetchFamestaPaymentSummary = (
   token: string,
   rangeBegin: string,
@@ -17,3 +21,5 @@ export const fetchFamestaPaymentSummary = (
 
 export const aggregateFamestaPaymentSummaryForSettlement =
   aggregateNetworkV2PaymentSummaryForSettlement;
+
+export const splitFamestaSummaryForPayout = splitNetworkV2SummaryForPayout;

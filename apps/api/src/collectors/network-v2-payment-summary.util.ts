@@ -13,6 +13,9 @@ export interface NetworkV2PaymentSummaryRow {
   payment_date?: string | null;
   date?: string;
   create_date?: string;
+  payment_type?: string;
+  type?: string;
+  payment_details?: string;
 }
 
 export interface NetworkV2PaymentSummaryConfig {
@@ -231,7 +234,7 @@ export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[
       requestDate: parseNetworkV2SummaryRequestDate(row),
       amountUsd: Math.round(amount * 100) / 100,
       status: status || 'Paid',
-      type: '—',
+      type: String(row.payment_type ?? row.type ?? '').trim() || '—',
     });
   }
 

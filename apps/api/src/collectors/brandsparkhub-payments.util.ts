@@ -1,6 +1,7 @@
 import {
   aggregateNetworkV2PaymentSummaryForSettlement,
   fetchNetworkV2PaymentSummaryForRange,
+  splitNetworkV2SummaryForPayout,
 } from './network-v2-payment-summary.util';
 
 const BSH_SUMMARY_CONFIG = {
@@ -9,6 +10,9 @@ const BSH_SUMMARY_CONFIG = {
   networkLabel: 'Brandsparkhub',
 };
 
+/**
+ * 拉取 Brandsparkhub Payment Summary
+ */
 export const fetchBrandsparkhubPaymentSummary = (
   token: string,
   rangeBegin: string,
@@ -17,3 +21,5 @@ export const fetchBrandsparkhubPaymentSummary = (
 
 export const aggregateBrandsparkhubPaymentSummaryForSettlement =
   aggregateNetworkV2PaymentSummaryForSettlement;
+
+export const splitBrandsparkhubSummaryForPayout = splitNetworkV2SummaryForPayout;

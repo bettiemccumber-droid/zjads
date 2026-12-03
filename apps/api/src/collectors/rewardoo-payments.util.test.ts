@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   aggregateRewardooPaymentsForSettlement,
   coerceRewardooPaymentRows,
+  parseRewardooPaidDate,
+  parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from './rewardoo-payments.util';
 
@@ -23,11 +25,23 @@ function runTests() {
     commission: 359.51,
     request_date: '2026-10-15',
     paid_date: '2026-10-21',
+    withdrawal_time: '2026-10-15',
   };
   const oct = aggregateRewardooPaymentsForSettlement([paid], '2026-10');
   assert.equal(oct.actualH2, 359.51);
   const novFromPaid = aggregateRewardooPaymentsForSettlement([paid], '2026-11');
   assert.equal(novFromPaid.actualH1 + novFromPaid.actualH2, 0);
+
+  assert.equal(parseRewardooPaidDate(paid), '2026-10-21');
+  assert.equal(parseRewardooRequestDate(paid), '2026-10-15');
+  assert.equal(
+    parseRewardooPaidDate({
+      status: 'withdrawn',
+      commission: 1,
+      withdrawal_time: '2026-10-15',
+    }),
+    null,
+  );
 
   const fromSummary = coerceRewardooPaymentRows([
     { payment_in_progress: 161.1, last_update: '2026-11-05 00:08:56' },

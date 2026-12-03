@@ -207,12 +207,15 @@ export class CommissionPayoutService {
           .reduce((a, b) => Math.max(a, b), 0)
       : null;
 
+    const viewBlocks =
+      code === 'rewardoo' ? this.mergeRewardooDuplicateWallets(blocks) : blocks;
+
     return this.composeOverview(
       code,
       filterMonth || COMMISSION_PAYOUT_LATEST_KEY,
       startDate,
       endDate,
-      blocks,
+      viewBlocks,
       {
         fromCache: true,
         lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
@@ -292,19 +295,22 @@ export class CommissionPayoutService {
       }
     }
 
+    const viewBlocks =
+      code === 'rewardoo' ? this.mergeRewardooDuplicateWallets(blocks) : blocks;
+
     return this.composeOverview(
       code,
       filterMonth || COMMISSION_PAYOUT_LATEST_KEY,
       startDate,
       endDate,
-      blocks,
+      viewBlocks,
       {
         fromCache: false,
         lastSyncedAt: syncedAt.toISOString(),
         notes:
           code === 'rewardoo'
             ? [
-                '已同步 Rewardoo 账号钱包打款（不按频道拆分）。',
+                '已同步 Rewardoo 账号钱包打款（不按频道拆分；相同 Payment 列表会自动合并）。',
                 '之后打开页面将直接读库，无需再等。',
               ]
             : [
@@ -520,17 +526,32 @@ export class CommissionPayoutService {
       for (const row of rows) {
         const status = String(row.status ?? '').trim();
         const amount = parseRewardooPaymentAmount(row);
-        const balance = Number(String(row.account_balance ?? '').replace(/,/g, ''));
-        if (Number.isFinite(balance) && balance > 0) {
-          availableToWithdrawUsd =
-            availableToWithdrawUsd == null
-              ? roundMoney(balance)
-              : Math.max(availableToWithdrawUsd, roundMoney(balance));
+
+        /**
+         * 可提现只取顶栏/汇总行，不用带 withdrawal_id 的明细上的 account_balance
+         *（明细余额常是历史残留，会对不齐 Available to Withdraw）。
+         */
+        if (
+          (status === 'available_card' || row.withdrawal_id == null) &&
+          !isRewardooActualStatus(status) &&
+          !isRewardooReceivableStatus(status)
+        ) {
+          const balance = Number(String(row.account_balance ?? '').replace(/,/g, ''));
+          if (Number.isFinite(balance) && balance > 0) {
+            availableToWithdrawUsd =
+              availableToWithdrawUsd == null
+                ? roundMoney(balance)
+                : Math.max(availableToWithdrawUsd, roundMoney(balance));
+          }
+          if (status === 'available_card') continue;
         }
 
         if (amount <= 0 && !isRewardooReceivableStatus(status)) continue;
 
-        if (isRewardooReceivableStatus(status) || (!parseRewardooPaidDate(row) && amount > 0 && !isRewardooActualStatus(status))) {
+        if (
+          isRewardooReceivableStatus(status) ||
+          (!parseRewardooPaidDate(row) && amount > 0 && !isRewardooActualStatus(status))
+        ) {
           paymentInProgressUsd += amount > 0 ? amount : 0;
           continue;
         }
@@ -585,12 +606,45 @@ export class CommissionPayoutService {
       requestDate: parseRewardooRequestDate(row),
       amountUsd: roundMoney(amount),
       status: String(row.status ?? '').trim() || '—',
-      type: row.bank_name
-        ? String(row.bank_name)
-        : row.withdrawal_account
-          ? 'Bank'
-          : '—',
+      type: row.withdrawal_account || row.bank_name ? 'Bank Wire' : '—',
     };
+  }
+
+  /**
+   * 不同 Token 若拉到同一套 Payment ID（同一钱包），合并为一块，避免累计已支付翻倍。
+   */
+  private mergeRewardooDuplicateWallets(
+    blocks: CommissionPayoutAccountBlock[],
+  ): CommissionPayoutAccountBlock[] {
+    const byFp = new Map<string, CommissionPayoutAccountBlock>();
+    for (const block of blocks) {
+      const fp = block.payments.length
+        ? block.payments
+            .map((p) => `${p.paymentId}|${p.amountUsd.toFixed(2)}`)
+            .sort()
+            .join(';')
+        : block.error
+          ? `err:${block.channelAccountId}`
+          : 'empty';
+      const existing = byFp.get(fp);
+      if (!existing) {
+        byFp.set(fp, { ...block, payments: [...block.payments] });
+        continue;
+      }
+      const aliases = new Set(
+        [...String(existing.affiliateAlias).split('/'), ...String(block.affiliateAlias).split('/')]
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      existing.affiliateAlias = [...aliases].join(' / ') || existing.affiliateAlias;
+      if (existing.availableToWithdrawUsd == null && block.availableToWithdrawUsd != null) {
+        existing.availableToWithdrawUsd = block.availableToWithdrawUsd;
+      }
+      if (!existing.error && block.error) {
+        /* 保留已成功的那份 */
+      }
+    }
+    return [...byFp.values()];
   }
 
   /**

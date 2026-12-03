@@ -181,10 +181,17 @@ export default function CommissionPayoutPage() {
   }, [load]);
 
   const needsSync = !!data && !data.lastSyncedAt;
-  const allPayments = useMemo(
-    () => (data?.accounts ?? []).flatMap((a) => a.payments),
-    [data],
-  );
+  const allPayments = useMemo(() => {
+    const seen = new Set<string>();
+    const out: PaymentLine[] = [];
+    for (const line of (data?.accounts ?? []).flatMap((a) => a.payments)) {
+      const key = `${line.paymentId}|${line.amountUsd}|${line.paidDate ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(line);
+    }
+    return out;
+  }, [data]);
 
   return (
     <div style={{ maxWidth: 1100, margin: '0 auto' }}>

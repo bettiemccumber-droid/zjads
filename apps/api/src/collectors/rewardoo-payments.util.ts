@@ -55,10 +55,11 @@ export function parseRewardooRequestDate(row: RewardooPaymentRow): string | null
 }
 
 /**
- * 解析实付日期（对齐后台 Paid Date）
+ * 解析实付日期（对齐后台 Paid Date）。
+ * 不用 withdrawal_time / update_time，避免把 Request Date 误当成 Paid Date。
  */
 export function parseRewardooPaidDate(row: RewardooPaymentRow): string | null {
-  for (const raw of [row.paid_date, row.payment_date, row.withdrawal_time, row.update_time]) {
+  for (const raw of [row.paid_date, row.payment_date]) {
     const ymd = parseYmdFlexible(raw);
     if (ymd) return ymd;
   }
@@ -109,8 +110,18 @@ const RW_IN_PROGRESS_AMOUNT_KEYS = [
   'in_progress_amount',
 ] as const;
 
+/** 后台顶栏 Available to Withdraw */
+const RW_AVAILABLE_AMOUNT_KEYS = [
+  'available_to_withdraw',
+  'availableToWithdraw',
+  'available_amount',
+  'withdrawable',
+  'withdrawable_amount',
+  'balance_available',
+] as const;
+
 /**
- * 将 API 行或 summary 对象规范为 PaymentRow（含顶栏在途金额）
+ * 将 API 行或 summary 对象规范为 PaymentRow（含顶栏在途/可提现金额）
  */
 export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[] {
   const out: RewardooPaymentRow[] = [];
@@ -127,6 +138,7 @@ export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[]
       out.push(raw as RewardooPaymentRow);
       continue;
     }
+    let matched = false;
     for (const key of RW_IN_PROGRESS_AMOUNT_KEYS) {
       const amt = parseMoney(r[key]);
       if (amt > 0) {
@@ -138,7 +150,28 @@ export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[]
           ),
           request_date: String(r.request_date ?? r.request_time ?? ''),
         });
+        matched = true;
         break;
+      }
+    }
+    for (const key of RW_AVAILABLE_AMOUNT_KEYS) {
+      const amt = parseMoney(r[key]);
+      if (amt > 0) {
+        out.push({
+          status: 'available_card',
+          account_balance: amt,
+          update_time: String(
+            r.last_update ?? r.last_updated ?? r.update_time ?? r.updated_at ?? '',
+          ),
+        });
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      const bal = parseMoney(r.account_balance ?? r.balance);
+      if (bal > 0 && r.withdrawal_id == null) {
+        out.push({ status: 'available_card', account_balance: bal });
       }
     }
   }

@@ -5,6 +5,7 @@ import {
   inferRewardooAvailableBalance,
   parseRewardooPaidDate,
   parseRewardooRequestDate,
+  sumRewardooUnpaidCommissionSummary,
   type RewardooPaymentRow,
 } from './rewardoo-payments.util';
 
@@ -51,6 +52,15 @@ function runTests() {
   assert.equal(fromSummary.length, 1);
 
   assert.equal(inferRewardooAvailableBalance([paid]), 597.34);
+
+  assert.equal(
+    sumRewardooUnpaidCommissionSummary([
+      { amount: '252.69', withdrawal_id: '0' },
+      { amount: '355.48', withdrawal_id: '0' },
+      { amount: '186.83', withdrawal_id: '8248758' },
+    ]),
+    608.17,
+  );
 
   console.log('rewardoo-payments.util.test.ts: ok');
 }

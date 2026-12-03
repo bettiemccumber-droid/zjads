@@ -1,4 +1,7 @@
-import { postRewardooApi } from './rewardoo-api.util';
+import {
+  fetchRewardooCommissionSummaryPages,
+  postRewardooApi,
+} from './rewardoo-api.util';
 
 /**
  * Rewardoo Payments API 行。
@@ -275,6 +278,7 @@ export async function fetchRewardooPayments(
 /**
  * 从打款行推断当前可提现：取 update_time 最新一行的 account_balance
  *（官方为「提现后余额」；无单独 Available 字段时作为近似）。
+ * @deprecated 优先使用 {@link fetchRewardooAvailableToWithdraw}
  */
 export function inferRewardooAvailableBalance(rows: RewardooPaymentRow[]): number | null {
   let best: { ts: string; bal: number } | null = null;
@@ -290,6 +294,41 @@ export function inferRewardooAvailableBalance(rows: RewardooPaymentRow[]): numbe
     }
   }
   return best ? Math.round(best.bal * 100) / 100 : null;
+}
+
+/**
+ * Commission Summary 中尚未关联提现单的金额（withdrawal_id=0）即后台 Available to Withdraw。
+ */
+export function sumRewardooUnpaidCommissionSummary(rows: unknown[]): number {
+  let sum = 0;
+  for (const raw of rows) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    const wid = String(r.withdrawal_id ?? r.payment_id ?? '').trim().toLowerCase();
+    if (wid && wid !== '0' && wid !== 'null') continue;
+    const amt = parseMoney(r.amount ?? r.commission ?? r.withdrawal_amount);
+    if (amt > 0) sum += amt;
+  }
+  return Math.round(sum * 100) / 100;
+}
+
+function shiftYmd(ymd: string, days: number): string {
+  const d = new Date(`${ymd}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 拉取 Commission Summary，汇总 withdrawal_id=0 作为可提现（对齐后台 AVAILABLE TO WITHDRAW）。
+ */
+export async function fetchRewardooAvailableToWithdraw(
+  apiToken: string,
+  asOfYmd = new Date().toISOString().slice(0, 10),
+  lookbackDays = 400,
+): Promise<number> {
+  const begin = shiftYmd(asOfYmd, -Math.max(1, lookbackDays));
+  const rows = await fetchRewardooCommissionSummaryPages(apiToken, begin, asOfYmd);
+  return sumRewardooUnpaidCommissionSummary(rows);
 }
 
 /**

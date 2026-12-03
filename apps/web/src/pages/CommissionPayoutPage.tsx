@@ -229,6 +229,7 @@ export default function CommissionPayoutPage() {
                 { value: 'linkbux', label: 'LinkBux' },
                 { value: 'rewardoo', label: 'Rewardoo' },
                 { value: 'partnermatic', label: 'PartnerMatic' },
+                { value: 'ultrainfluence', label: 'UltraInfluence' },
               ]}
             />
             {isAdmin && (

@@ -3,6 +3,7 @@ import {
   aggregateNetworkV2PaymentSummaryForSettlement,
   type NetworkV2PaymentSummaryRow,
 } from './network-v2-payment-summary.util';
+import { splitNetworkV2SummaryForPayout } from './network-v2-payment-summary.util';
 import { splitPartnermaticSummaryForPayout } from './partnermatic-payments.util';
 
 function runTests() {
@@ -29,6 +30,7 @@ function runTests() {
   assert.equal(split.payments.length, 1);
   assert.equal(split.payments[0].paymentId, '20002');
   assert.equal(split.payments[0].paidDate, '2026-10-12');
+  assert.deepEqual(split, splitNetworkV2SummaryForPayout([inProgress, paid]));
 
   console.log('partnermatic-payments.util.test.ts: ok');
 }

@@ -206,7 +206,7 @@ export class ReportsController {
 
   /**
    * 佣金打款情况（读全量缓存，快）。month 可选，按 Paid Date 筛选。
-   * 当前 linkbux / rewardoo / partnermatic。
+   * 当前 linkbux / rewardoo / partnermatic / ultrainfluence。
    */
   @Get('commission-payout')
   async commissionPayoutOverview(

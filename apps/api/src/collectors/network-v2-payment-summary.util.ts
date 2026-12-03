@@ -149,10 +149,12 @@ export async function fetchNetworkV2PaymentSummaryForRange(
 
   const merged = new Map<string, NetworkV2PaymentSummaryRow>();
   let lastError: Error | null = null;
+  let hadSuccess = false;
 
   for (const body of variants) {
     try {
       const rows = await fetchSummaryPage(config, token, body);
+      hadSuccess = true;
       for (const row of rows) {
         merged.set(dedupeSummaryKey(row), row);
       }
@@ -161,7 +163,8 @@ export async function fetchNetworkV2PaymentSummaryForRange(
     }
   }
 
-  if (merged.size === 0 && lastError) {
+  /** 任一变体成功（含 0 行）即不抛；仅全部失败才抛最后一次错误 */
+  if (!hadSuccess && lastError) {
     throw lastError;
   }
 
@@ -188,6 +191,62 @@ export function isNetworkV2SummaryActualStatus(status: string): boolean {
 /** Summary 行金额 */
 export function parseNetworkV2SummaryAmount(row: NetworkV2PaymentSummaryRow): number {
   return parseMoney(row.amount) || parseMoney(row.payment_amount) || parseMoney(row.total);
+}
+
+/** 佣金打款页：Summary 行 → 列表字段 */
+export interface NetworkV2PayoutPaymentLine {
+  paymentId: string;
+  paidDate: string | null;
+  requestDate: string | null;
+  amountUsd: number;
+  status: string;
+  type: string;
+}
+
+/**
+ * 将 Payment Summary 拆成已付列表 + 在途合计（对齐后台 Payments）。
+ */
+export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[]): {
+  payments: NetworkV2PayoutPaymentLine[];
+  paymentInProgressUsd: number;
+  paidTotalUsd: number;
+} {
+  const payments: NetworkV2PayoutPaymentLine[] = [];
+  let paymentInProgressUsd = 0;
+
+  for (const row of rows) {
+    const amount = parseNetworkV2SummaryAmount(row);
+    if (amount <= 0) continue;
+    const status = String(row.status ?? '').trim();
+
+    if (isNetworkV2SummaryReceivableStatus(status)) {
+      paymentInProgressUsd += amount;
+      continue;
+    }
+    if (!isNetworkV2SummaryActualStatus(status)) continue;
+
+    payments.push({
+      paymentId: row.payment_id != null ? String(row.payment_id) : '',
+      paidDate: parseNetworkV2SummaryPaidDate(row),
+      requestDate: parseNetworkV2SummaryRequestDate(row),
+      amountUsd: Math.round(amount * 100) / 100,
+      status: status || 'Paid',
+      type: '—',
+    });
+  }
+
+  payments.sort((a, b) =>
+    String(b.paidDate || b.requestDate || '').localeCompare(
+      String(a.paidDate || a.requestDate || ''),
+    ),
+  );
+
+  const paidTotalUsd = Math.round(payments.reduce((s, p) => s + p.amountUsd, 0) * 100) / 100;
+  return {
+    payments,
+    paymentInProgressUsd: Math.round(paymentInProgressUsd * 100) / 100,
+    paidTotalUsd,
+  };
 }
 
 /**

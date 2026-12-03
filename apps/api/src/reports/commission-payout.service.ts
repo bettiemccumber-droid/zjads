@@ -29,22 +29,34 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
+import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
+import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
 import {
-  fetchPartnermaticPaymentSummary,
-  splitPartnermaticSummaryForPayout,
-} from '../collectors/partnermatic-payments.util';
+  splitNetworkV2SummaryForPayout,
+  type NetworkV2PaymentSummaryRow,
+} from '../collectors/network-v2-payment-summary.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 
-export type CommissionPayoutPlatform = 'linkbux' | 'rewardoo' | 'partnermatic';
+export type CommissionPayoutPlatform =
+  | 'linkbux'
+  | 'rewardoo'
+  | 'partnermatic'
+  | 'ultrainfluence';
 
 const PLATFORM_NAMES: Record<CommissionPayoutPlatform, string> = {
   linkbux: 'LinkBux',
   rewardoo: 'Rewardoo',
   partnermatic: 'PartnerMatic',
+  ultrainfluence: 'UltraInfluence',
 };
+
+const V2_SUMMARY_PLATFORMS = new Set<CommissionPayoutPlatform>([
+  'partnermatic',
+  'ultrainfluence',
+]);
 
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
 export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
@@ -107,7 +119,7 @@ export interface CommissionPayoutOverview {
 }
 
 /**
- * 佣金打款情况：按平台实现。当前 LinkBux / Rewardoo / PartnerMatic。
+ * 佣金打款情况：按平台实现。当前 LB / RW / PM / UI。
  * 已结算按 Payment Paid Date 归月；可提现/在途为时点快照。
  */
 @Injectable()
@@ -297,9 +309,9 @@ export class CommissionPayoutService {
           await this.upsertPayoutSnapshot(code, account, block, syncedAt);
         }
       }
-    } else if (code === 'partnermatic') {
+    } else if (V2_SUMMARY_PLATFORMS.has(code)) {
       for (const account of accounts) {
-        const block = await this.buildPartnermaticAccountLatest(account);
+        const block = await this.buildNetworkV2SummaryAccountLatest(code, account);
         const payments = filterMonth
           ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
           : block.payments;
@@ -454,9 +466,14 @@ export class CommissionPayoutService {
     queryUserId?: number,
   ) {
     const code = (platform || '').trim().toLowerCase();
-    if (code !== 'linkbux' && code !== 'rewardoo' && code !== 'partnermatic') {
+    if (
+      code !== 'linkbux' &&
+      code !== 'rewardoo' &&
+      code !== 'partnermatic' &&
+      code !== 'ultrainfluence'
+    ) {
       throw new BadRequestException(
-        '目前支持 LinkBux、Rewardoo、PartnerMatic，其它平台后续接入',
+        '目前支持 LinkBux、Rewardoo、PartnerMatic、UltraInfluence，其它平台后续接入',
       );
     }
     const raw = (month || '').trim();
@@ -527,17 +544,21 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 拉取 PartnerMatic Payment Summary，对齐后台 Payments。
+   * V2 系（PM/UI 等）Payment Summary → 打款列表。
    * 可提现字段 API 未暴露，置 null。
    */
-  private async buildPartnermaticAccountLatest(account: {
-    id: number;
-    displayName: string;
-    affiliateAlias: string;
-    credentialsEnc: string;
-    ownerUserId: number;
-  }): Promise<CommissionPayoutAccountBlock> {
+  private async buildNetworkV2SummaryAccountLatest(
+    code: CommissionPayoutPlatform,
+    account: {
+      id: number;
+      displayName: string;
+      affiliateAlias: string;
+      credentialsEnc: string;
+      ownerUserId: number;
+    },
+  ): Promise<CommissionPayoutAccountBlock> {
     const today = new Date().toISOString().slice(0, 10);
+    const label = PLATFORM_NAMES[code];
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
       const token = cred.apiToken?.trim();
@@ -557,9 +578,9 @@ export class CommissionPayoutService {
       }
 
       const rangeBegin = shiftDays(today, -400);
-      const rows = await fetchPartnermaticPaymentSummary(token, rangeBegin, today);
+      const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
       const { payments, paymentInProgressUsd, paidTotalUsd } =
-        splitPartnermaticSummaryForPayout(rows);
+        splitNetworkV2SummaryForPayout(rows);
 
       return {
         channelAccountId: account.id,
@@ -571,7 +592,7 @@ export class CommissionPayoutService {
         paidInWindowUsd: paidTotalUsd,
         payments,
         orderSide: emptyOrderSide(),
-        note: 'PartnerMatic Payment Summary 无 Available 字段，可提现暂不展示。',
+        note: `${label} Payment Summary 无 Available 字段，可提现暂不展示。`,
       };
     } catch (err) {
       return {
@@ -587,6 +608,18 @@ export class CommissionPayoutService {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  private fetchV2PaymentSummary(
+    code: CommissionPayoutPlatform,
+    token: string,
+    rangeBegin: string,
+    rangeEnd: string,
+  ): Promise<NetworkV2PaymentSummaryRow[]> {
+    if (code === 'ultrainfluence') {
+      return fetchUltrainfluencePaymentSummary(token, rangeBegin, rangeEnd);
+    }
+    return fetchPartnermaticPaymentSummary(token, rangeBegin, rangeEnd);
   }
 
   /**

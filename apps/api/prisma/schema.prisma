@@ -325,6 +325,32 @@ model AdAccountMonthly {
   @@map("ad_account_monthly")
 }
 
+/**
+ * 佣金打款情况缓存：同步时写入，打开页面先读库，避免每次打联盟接口。
+ * paymentsJson 为打款明细数组；交易侧账面等仍实时从订单表算。
+ */
+model CommissionPayoutSnapshot {
+  id                      Int      @id @default(autoincrement())
+  ownerUserId             Int      @map("owner_user_id")
+  platformCode            String   @map("platform_code") @db.VarChar(40)
+  channelAccountId        Int      @map("channel_account_id")
+  month                   String   @db.VarChar(7)
+  availableToWithdrawUsd  Decimal? @map("available_to_withdraw_usd") @db.Decimal(14, 2)
+  paymentInProgressUsd    Decimal  @default(0) @map("payment_in_progress_usd") @db.Decimal(14, 2)
+  paidInMonthUsd          Decimal  @default(0) @map("paid_in_month_usd") @db.Decimal(14, 2)
+  paidInWindowUsd         Decimal  @default(0) @map("paid_in_window_usd") @db.Decimal(14, 2)
+  paymentsJson            Json     @default("[]") @map("payments_json")
+  note                    String   @default("") @db.VarChar(1500)
+  lastError               String   @default("") @map("last_error") @db.VarChar(500)
+  syncedAt                DateTime @map("synced_at")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  @@unique([channelAccountId, platformCode, month])
+  @@index([ownerUserId, platformCode, month])
+  @@map("commission_payout_snapshots")
+}
+
 /** 结算报表 · 实收佣金手工录入（按报表 scope + 月 + 联盟序号列） */
 model SettlementActualCommission {
   id           Int      @id @default(autoincrement())

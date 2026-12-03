@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import axios from 'axios';
 import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
 import {
@@ -77,6 +77,10 @@ export interface CommissionPayoutOverview {
     rejectedUsd: number;
   };
   notes: string[];
+  /** 是否来自本地缓存（未当场打联盟） */
+  fromCache: boolean;
+  /** 各账号最近同步时间（ISO），无缓存时为空 */
+  lastSyncedAt: string | null;
 }
 
 /**
@@ -90,21 +94,169 @@ export class CommissionPayoutService {
     private readonly crypto: CryptoService,
   ) {}
 
+  /**
+   * 打开页面：只读本地缓存 + 订单表（快）。无缓存时 accounts 为空提示去同步。
+   */
   async overview(
     user: AuthUser,
     platform: string,
     month: string,
     queryUserId?: number,
   ): Promise<CommissionPayoutOverview> {
+    const { code, monthKey, startDate, endDate, accounts } = await this.resolveScope(
+      user,
+      platform,
+      month,
+      queryUserId,
+    );
+
+    const accountIds = accounts.map((a) => a.id);
+    const snapshots =
+      accountIds.length === 0
+        ? []
+        : await this.prisma.commissionPayoutSnapshot.findMany({
+            where: {
+              platformCode: code,
+              month: monthKey,
+              channelAccountId: { in: accountIds },
+            },
+          });
+    const snapByAccount = new Map(snapshots.map((s) => [s.channelAccountId, s]));
+
+    const blocks: CommissionPayoutAccountBlock[] = [];
+    for (const account of accounts) {
+      const orderSide = await this.orderSideForAccount(account.id, startDate, endDate);
+      const snap = snapByAccount.get(account.id);
+      if (!snap) {
+        blocks.push({
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide,
+          note: '尚未同步打款，请点「同步联盟」',
+        });
+        continue;
+      }
+      blocks.push({
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd:
+          snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd),
+        paymentInProgressUsd: Number(snap.paymentInProgressUsd),
+        paidInMonthUsd: Number(snap.paidInMonthUsd),
+        paidInWindowUsd: Number(snap.paidInWindowUsd),
+        payments: parsePaymentsJson(snap.paymentsJson),
+        orderSide,
+        error: snap.lastError || undefined,
+        note: snap.note || undefined,
+      });
+    }
+
+    const lastSyncedAt = snapshots.length
+      ? snapshots
+          .map((s) => s.syncedAt.getTime())
+          .reduce((a, b) => Math.max(a, b), 0)
+      : null;
+
+    return this.composeOverview(code, monthKey, startDate, endDate, blocks, {
+      fromCache: true,
+      lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
+      notes: [
+        '打开页面读本地缓存，不打联盟接口。',
+        '点「同步联盟」才会拉取并覆盖本月打款缓存。',
+        '交易侧账面/pending/拒付始终按本地订单 orderDate 实时汇总。',
+      ],
+    });
+  }
+
+  /**
+   * 同步联盟打款写入缓存（慢）；完成后返回与 overview 相同结构。
+   */
+  async sync(
+    user: AuthUser,
+    platform: string,
+    month: string,
+    queryUserId?: number,
+  ): Promise<CommissionPayoutOverview> {
+    const { code, monthKey, startDate, endDate, accounts } = await this.resolveScope(
+      user,
+      platform,
+      month,
+      queryUserId,
+    );
+
+    const blocks: CommissionPayoutAccountBlock[] = [];
+    const syncedAt = new Date();
+    for (const account of accounts) {
+      const block = await this.buildLinkbuxAccount(account, monthKey, startDate, endDate);
+      blocks.push(block);
+      await this.prisma.commissionPayoutSnapshot.upsert({
+        where: {
+          channelAccountId_platformCode_month: {
+            channelAccountId: account.id,
+            platformCode: code,
+            month: monthKey,
+          },
+        },
+        create: {
+          ownerUserId: account.ownerUserId,
+          platformCode: code,
+          channelAccountId: account.id,
+          month: monthKey,
+          availableToWithdrawUsd: block.availableToWithdrawUsd,
+          paymentInProgressUsd: block.paymentInProgressUsd,
+          paidInMonthUsd: block.paidInMonthUsd,
+          paidInWindowUsd: block.paidInWindowUsd,
+          paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
+          note: (block.note ?? '').slice(0, 1500),
+          lastError: (block.error ?? '').slice(0, 500),
+          syncedAt,
+        },
+        update: {
+          ownerUserId: account.ownerUserId,
+          availableToWithdrawUsd: block.availableToWithdrawUsd,
+          paymentInProgressUsd: block.paymentInProgressUsd,
+          paidInMonthUsd: block.paidInMonthUsd,
+          paidInWindowUsd: block.paidInWindowUsd,
+          paymentsJson: block.payments as unknown as Prisma.InputJsonValue,
+          note: (block.note ?? '').slice(0, 1500),
+          lastError: (block.error ?? '').slice(0, 500),
+          syncedAt,
+        },
+      });
+    }
+
+    return this.composeOverview(code, monthKey, startDate, endDate, blocks, {
+      fromCache: false,
+      lastSyncedAt: syncedAt.toISOString(),
+      notes: [
+        '已从联盟同步并写入本地缓存。',
+        '之后打开本月页面将直接读库，无需再等。',
+      ],
+    });
+  }
+
+  private async resolveScope(
+    user: AuthUser,
+    platform: string,
+    month: string,
+    queryUserId?: number,
+  ) {
     const code = (platform || '').trim().toLowerCase();
     if (code !== 'linkbux') {
       throw new BadRequestException('目前仅支持 LinkBux，其它平台后续按同样口径接入');
     }
-    if (!/^\d{4}-\d{2}$/.test(month.trim())) {
+    const monthKey = month.trim();
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) {
       throw new BadRequestException('month 格式须为 YYYY-MM');
     }
-
-    const { startDate, endDate } = monthToDateRange(month);
+    const { startDate, endDate } = monthToDateRange(monthKey);
     const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
     const accounts = await this.prisma.channelAccount.findMany({
       where: {
@@ -114,12 +266,17 @@ export class CommissionPayoutService {
       },
       orderBy: [{ affiliateAlias: 'asc' }, { id: 'asc' }],
     });
+    return { code: code as CommissionPayoutPlatform, monthKey, startDate, endDate, accounts };
+  }
 
-    const blocks: CommissionPayoutAccountBlock[] = [];
-    for (const account of accounts) {
-      blocks.push(await this.buildLinkbuxAccount(account, month, startDate, endDate));
-    }
-
+  private composeOverview(
+    code: CommissionPayoutPlatform,
+    month: string,
+    startDate: string,
+    endDate: string,
+    blocks: CommissionPayoutAccountBlock[],
+    meta: { fromCache: boolean; lastSyncedAt: string | null; notes: string[] },
+  ): CommissionPayoutOverview {
     const sumFinite = (pick: (b: CommissionPayoutAccountBlock) => number | null) => {
       let sum = 0;
       let any = false;
@@ -133,7 +290,7 @@ export class CommissionPayoutService {
     };
 
     return {
-      platform: 'linkbux',
+      platform: code,
       platformName: 'LinkBux',
       month,
       startDate,
@@ -151,12 +308,9 @@ export class CommissionPayoutService {
         pendingUsd: roundMoney(blocks.reduce((s, b) => s + b.orderSide.pendingUsd, 0)),
         rejectedUsd: roundMoney(blocks.reduce((s, b) => s + b.orderSide.rejectedUsd, 0)),
       },
-      notes: [
-        '已结算（本月已支付）按 Payment 明细 Paid Date 落入所选月。',
-        '可提现 / 在途为当前时点，不按月累加。',
-        '交易侧账面/pending/拒付按订单 orderDate 落入所选月，便于对照后台 Reports。',
-        '其它联盟平台将按同一口径逐个接入。',
-      ],
+      notes: meta.notes,
+      fromCache: meta.fromCache,
+      lastSyncedAt: meta.lastSyncedAt,
     };
   }
 
@@ -593,4 +747,26 @@ function parseLbYmd(raw: string | null | undefined): string | null {
   const m = s.match(/^(\d{2})-(\d{2})-(\d{4})/);
   if (m) return `${m[3]}-${m[1]}-${m[2]}`;
   return null;
+}
+
+/**
+ * 从缓存 JSON 还原打款明细行。
+ */
+function parsePaymentsJson(raw: unknown): CommissionPayoutPaymentLine[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CommissionPayoutPaymentLine[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const amountUsd = Number(row.amountUsd);
+    out.push({
+      paymentId: row.paymentId != null ? String(row.paymentId) : '',
+      paidDate: row.paidDate != null ? String(row.paidDate) : null,
+      requestDate: row.requestDate != null ? String(row.requestDate) : null,
+      amountUsd: Number.isFinite(amountUsd) ? roundMoney(amountUsd) : 0,
+      status: row.status != null ? String(row.status) : '—',
+      type: row.type != null ? String(row.type) : '—',
+    });
+  }
+  return out;
 }

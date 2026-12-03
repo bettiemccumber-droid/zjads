@@ -162,7 +162,6 @@ export class CommissionPayoutService {
         payments,
         orderSide: emptyOrderSide(),
         error: snap.lastError || undefined,
-        note: snap.note || undefined,
       });
     }
 

@@ -1,10 +1,8 @@
-import axios from 'axios';
-import { parseRwApiEnvelope, postRewardooApi, RW_API_BASE } from './rewardoo-api.util';
+import { postRewardooApi } from './rewardoo-api.util';
 
 /**
  * Rewardoo / PartnerBoost 系打款行。
- * 主路径：mod=medium&op=payment_summary（含 request_date / paid_date）。
- * 兼容旧 commission/payments（withdrawal_id）。
+ * 主路径：commission/payments（快）；有需要时再单次尝试 medium/payment_summary 补 Paid Date。
  */
 export interface RewardooPaymentRow {
   withdrawal_id?: string | number;
@@ -53,7 +51,7 @@ function parseYmdFlexible(raw: string | null | undefined): string | null {
 }
 
 /**
- * 解析申请/在途日期（对齐后台 Request Date、Payment in Progress 更新时间）
+ * 解析申请/在途日期（对齐后台 Request Date）
  */
 export function parseRewardooRequestDate(row: RewardooPaymentRow): string | null {
   for (const raw of [row.request_date, row.withdrawal_time, row.update_time]) {
@@ -65,7 +63,6 @@ export function parseRewardooRequestDate(row: RewardooPaymentRow): string | null
 
 /**
  * 解析实付日期（对齐后台 Paid Date）。
- * 只用 paid_date / payment_date，避免把 Request Date 误当成 Paid Date。
  */
 export function parseRewardooPaidDate(row: RewardooPaymentRow): string | null {
   for (const raw of [row.paid_date, row.payment_date]) {
@@ -121,7 +118,6 @@ function dedupeKey(row: RewardooPaymentRow): string {
   return `${parseRewardooRequestDate(row) ?? ''}|${parseRewardooPaidDate(row) ?? ''}|${parseRewardooPaymentAmount(row)}`;
 }
 
-/** 后台顶栏 Payment in Progress 等汇总字段 */
 const RW_IN_PROGRESS_AMOUNT_KEYS = [
   'payment_in_progress',
   'paymentInProgress',
@@ -131,7 +127,6 @@ const RW_IN_PROGRESS_AMOUNT_KEYS = [
   'in_progress_amount',
 ] as const;
 
-/** 后台顶栏 Available to Withdraw */
 const RW_AVAILABLE_AMOUNT_KEYS = [
   'available_to_withdraw',
   'availableToWithdraw',
@@ -223,7 +218,7 @@ export function normalizeRewardooPaymentRow(raw: Record<string, unknown>): Rewar
 }
 
 /**
- * 将 API 行或 summary 对象规范为 PaymentRow（含顶栏在途/可提现金额）
+ * 将 API 行或 summary 对象规范为 PaymentRow
  */
 export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[] {
   const out: RewardooPaymentRow[] = [];
@@ -284,54 +279,6 @@ export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[]
   return out;
 }
 
-async function fetchMediumPaymentSummary(
-  apiToken: string,
-  dateParams: Record<string, string>,
-): Promise<RewardooPaymentRow[]> {
-  const ops = ['payment_summary', 'payments', 'payment'] as const;
-  let lastError: Error | null = null;
-
-  for (const op of ops) {
-    try {
-      const parsed = await postRewardooApi('medium', op, {
-        token: apiToken.trim(),
-        type: 'json',
-        ...dateParams,
-      });
-      if (parsed.code === 0 && parsed.rows.length) {
-        return coerceRewardooPaymentRows(parsed.rows);
-      }
-      if (parsed.code !== 0) {
-        lastError = new Error(parsed.message || `Rewardoo medium/${op} 错误 code=${parsed.code}`);
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-    }
-
-    try {
-      const { data } = await axios.get(RW_API_BASE, {
-        params: {
-          mod: 'medium',
-          op,
-          token: apiToken.trim(),
-          type: 'json',
-          ...dateParams,
-        },
-        timeout: 120000,
-        validateStatus: () => true,
-      });
-      const parsed = parseRwApiEnvelope(data);
-      if (parsed.code === 0 && parsed.rows.length) {
-        return coerceRewardooPaymentRows(parsed.rows);
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-    }
-  }
-
-  throw lastError ?? new Error('Rewardoo medium payment_summary 无数据');
-}
-
 async function fetchCommissionPaymentsOnce(
   apiToken: string,
   dateParams: Record<string, string>,
@@ -347,8 +294,26 @@ async function fetchCommissionPaymentsOnce(
 }
 
 /**
- * 拉取 Rewardoo 打款记录。
- * 优先 medium/payment_summary（对齐后台 Request/Paid Date），再回退 commission/payments。
+ * 单次尝试 medium/payment_summary（失败立刻返回，不再串多 op/GET）。
+ */
+async function tryMediumPaymentSummaryOnce(
+  apiToken: string,
+  dateParams: Record<string, string>,
+): Promise<RewardooPaymentRow[]> {
+  const parsed = await postRewardooApi('medium', 'payment_summary', {
+    token: apiToken.trim(),
+    type: 'json',
+    ...dateParams,
+  });
+  if (parsed.code !== 0) return [];
+  return coerceRewardooPaymentRows(parsed.rows);
+}
+
+/**
+ * 拉取 Rewardoo 打款（偏快）：
+ * 1) commission/payments 一次拿列表
+ * 2) medium/payment_summary 至多一次补 Paid Date / Available
+ * 不再串一堆无效重试。
  */
 export async function fetchRewardooPayments(
   apiToken: string,
@@ -358,16 +323,21 @@ export async function fetchRewardooPayments(
   const merged = new Map<string, RewardooPaymentRow>();
   let lastError: Error | null = null;
 
-  const mediumVariants: Record<string, string>[] = [
-    { paid_date_begin: rangeBegin, paid_date_end: rangeEnd },
-    { request_date_begin: rangeBegin, request_date_end: rangeEnd },
-    { begin_date: rangeBegin, end_date: rangeEnd },
-  ];
+  /** 主路径：无日期参数常能直接返回全部提现列表 */
+  try {
+    for (const row of await fetchCommissionPaymentsOnce(apiToken, {})) {
+      merged.set(dedupeKey(row), row);
+    }
+  } catch (err) {
+    lastError = err instanceof Error ? err : new Error(String(err));
+  }
 
-  for (const params of mediumVariants) {
+  if (merged.size === 0) {
     try {
-      const rows = await fetchMediumPaymentSummary(apiToken, params);
-      for (const row of rows) {
+      for (const row of await fetchCommissionPaymentsOnce(apiToken, {
+        request_begin: rangeBegin,
+        request_end: rangeEnd,
+      })) {
         merged.set(dedupeKey(row), row);
       }
     } catch (err) {
@@ -375,55 +345,38 @@ export async function fetchRewardooPayments(
     }
   }
 
-  const legacyVariants: Record<string, string>[] = [
-    { request_begin: rangeBegin, request_end: rangeEnd },
-    { payment_begin: rangeBegin, payment_end: rangeEnd },
-    { withdrawal_begin: rangeBegin, withdrawal_end: rangeEnd },
-    {},
-  ];
+  const missingPaid = [...merged.values()].some(
+    (r) => isRewardooActualStatus(String(r.status ?? '')) && !parseRewardooPaidDate(r),
+  );
 
-  for (const params of legacyVariants) {
+  if (missingPaid || merged.size === 0) {
     try {
-      const rows = await fetchCommissionPaymentsOnce(apiToken, params);
-      for (const row of rows) {
+      const mediumRows = await tryMediumPaymentSummaryOnce(apiToken, {
+        paid_date_begin: rangeBegin,
+        paid_date_end: rangeEnd,
+      });
+      for (const row of mediumRows) {
         const key = dedupeKey(row);
         const prev = merged.get(key);
         if (!prev) {
           merged.set(key, row);
           continue;
         }
-        /** medium 已有 paid_date 时保留；否则用 legacy 补全 */
-        if (!parseRewardooPaidDate(prev) && parseRewardooPaidDate(row)) {
-          merged.set(key, { ...prev, ...row, paid_date: row.paid_date ?? prev.paid_date });
-        }
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-    }
-  }
-
-  for (const op of ['payment', 'payment_summary', 'withdraw'] as const) {
-    try {
-      const parsed = await postRewardooApi('commission', op, {
-        token: apiToken.trim(),
-        request_begin: rangeBegin,
-        request_end: rangeEnd,
-      });
-      if (parsed.code !== 0) continue;
-      for (const row of coerceRewardooPaymentRows(parsed.rows)) {
-        const key = dedupeKey(row);
-        if (!merged.has(key)) merged.set(key, row);
+        merged.set(key, {
+          ...prev,
+          paid_date: parseRewardooPaidDate(row) ? row.paid_date : prev.paid_date,
+          payment_date: row.payment_date ?? prev.payment_date,
+          request_date: row.request_date ?? prev.request_date,
+          payment_type: row.payment_type ?? prev.payment_type,
+          payment_details: row.payment_details ?? prev.payment_details,
+          status: row.status || prev.status,
+          account_balance: row.account_balance ?? prev.account_balance,
+        });
       }
     } catch {
-      /* 部分站点无此 op */
+      /* medium 不可用则保持 commission/payments 结果 */
     }
   }
-
-  /** 区间查询拿不到 paid_date 时，按 payment_id 逐笔补齐（对齐后台 Paid Date） */
-  await enrichPaidDatesByPaymentId(apiToken, merged);
-
-  /** 尝试顶栏 Available to Withdraw */
-  await enrichAvailableToWithdraw(apiToken, merged);
 
   if (merged.size === 0 && lastError) {
     throw lastError;
@@ -433,86 +386,7 @@ export async function fetchRewardooPayments(
 }
 
 /**
- * 对缺少 paid_date 的行，用 medium/payment_summary?payment_id= 补全。
- */
-async function enrichPaidDatesByPaymentId(
-  apiToken: string,
-  merged: Map<string, RewardooPaymentRow>,
-): Promise<void> {
-  for (const [key, row] of [...merged.entries()]) {
-    if (parseRewardooPaidDate(row)) continue;
-    const pid = paymentIdOf(row);
-    if (!pid) continue;
-    try {
-      const enriched = await fetchMediumPaymentSummary(apiToken, { payment_id: pid });
-      const hit =
-        enriched.find((r) => paymentIdOf(r) === pid) ??
-        enriched.find((r) => parseRewardooPaidDate(r)) ??
-        null;
-      if (!hit) continue;
-      merged.set(key, {
-        ...row,
-        paid_date: hit.paid_date ?? row.paid_date,
-        payment_date: hit.payment_date ?? row.payment_date,
-        request_date: hit.request_date ?? row.request_date,
-        payment_type: hit.payment_type ?? row.payment_type,
-        payment_details: hit.payment_details ?? row.payment_details,
-        status: hit.status || row.status,
-        commission: parseRewardooPaymentAmount(hit) || row.commission,
-      });
-    } catch {
-      /* 单笔失败不阻断 */
-    }
-  }
-}
-
-/**
- * 尝试从 payment_summary / payments 汇总对象读取 Available to Withdraw。
- */
-async function enrichAvailableToWithdraw(
-  apiToken: string,
-  merged: Map<string, RewardooPaymentRow>,
-): Promise<void> {
-  const already = [...merged.values()].some(
-    (r) => r.status === 'available_card' && parseMoney(r.account_balance) > 0,
-  );
-  if (already) return;
-
-  const tries: Array<{ mod: string; op: string; params?: Record<string, string> }> = [
-    { mod: 'medium', op: 'payment_summary', params: {} },
-    { mod: 'commission', op: 'payments', params: {} },
-    { mod: 'medium', op: 'payment', params: {} },
-    { mod: 'commission', op: 'balance', params: {} },
-    { mod: 'medium', op: 'balance', params: {} },
-    { mod: 'medium', op: 'account', params: {} },
-  ];
-
-  for (const t of tries) {
-    try {
-      const parsed = await postRewardooApi(t.mod, t.op, {
-        token: apiToken.trim(),
-        type: 'json',
-        ...(t.params ?? {}),
-      });
-      if (parsed.code !== 0) continue;
-      const rows = coerceRewardooPaymentRows(parsed.rows);
-      for (const row of rows) {
-        if (row.status === 'available_card' && parseMoney(row.account_balance) > 0) {
-          merged.set(`available:${parseMoney(row.account_balance)}`, row);
-          return;
-        }
-      }
-    } catch {
-      /* 下一尝试 */
-    }
-  }
-}
-
-/**
  * 将打款记录汇总为结算报表上下半月应收/实收（USD）
- *
- * - 在途（processing / pending / Payment in Progress）→ 应收，按 Request Date
- * - withdrawn / paid → 实收，按 Paid Date
  */
 export function aggregateRewardooPaymentsForSettlement(
   rows: RewardooPaymentRow[],
@@ -553,7 +427,6 @@ export function aggregateRewardooPaymentsForSettlement(
       continue;
     }
 
-    /** 无 paid_date、状态非 withdrawn → 对齐顶栏 Payment in Progress */
     const paidYmd = parseRewardooPaidDate(row);
     if (!paidYmd) {
       let dateStr = parseRewardooRequestDate(row);

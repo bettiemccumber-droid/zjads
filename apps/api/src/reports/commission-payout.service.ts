@@ -254,8 +254,22 @@ export class CommissionPayoutService {
 
     if (code === 'rewardoo') {
       const groups = this.collapseRewardooAccountsByToken(accounts);
+      /** 多 Token 先拉第一个；其余复用（RW 提现为账号钱包，避免重复打接口） */
+      let cachedWalletBlock: CommissionPayoutAccountBlock | null = null;
       for (const group of groups) {
-        const block = await this.buildRewardooAccountLatest(group.primary);
+        let block: CommissionPayoutAccountBlock;
+        if (cachedWalletBlock) {
+          block = {
+            ...cachedWalletBlock,
+            channelAccountId: group.primary.id,
+            displayName: group.primary.displayName,
+            affiliateAlias: group.primary.affiliateAlias,
+          };
+        } else {
+          block = await this.buildRewardooAccountLatest(group.primary);
+          cachedWalletBlock = block;
+        }
+
         const payments = filterMonth
           ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
           : block.payments;
@@ -272,7 +286,6 @@ export class CommissionPayoutService {
           orderSide: emptyOrderSide(),
         };
         blocks.push(viewBlock);
-        /** 同 Token 下各频道账号写同一份缓存，避免重复打接口 */
         for (const account of group.members) {
           await this.upsertPayoutSnapshot(code, account, block, syncedAt);
         }

@@ -3,6 +3,13 @@ import { UserRole } from '@prisma/client';
 import axios from 'axios';
 import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
 import {
+  dedupeLinkbuxMerchantCommissionRows,
+  fetchLinkbuxMerchantCommissions,
+  fetchLinkbuxMerchantCommissionsByPaidDate,
+  linkbuxValidationBeginDate,
+  type LinkbuxMerchantCommissionRow,
+} from '../collectors/linkbux-payment-details.util';
+import {
   extractLinkbuxPaymentSummaryCards,
   fetchLinkbuxPayments,
   isLinkbuxPaidStatus,
@@ -184,52 +191,113 @@ export class CommissionPayoutService {
       }
 
       const cards = await this.fetchLinkbuxSummaryCards(token);
-      let paymentRows: LinkbuxPaymentRow[] = [];
-      let fetchNote = '';
+      const notes: string[] = [];
+
+      /**
+       * 主路径：Payment Details（merchant_commission）按 paid_date。
+       * 渠道 Tools Token 对订单/结算明细可用；Payment Summary 列表接口常报 -1001。
+       */
+      let detailRows: LinkbuxMerchantCommissionRow[] = [];
+      let detailError = '';
       try {
-        // 多拉一段历史，避免月初 Paid Date 跨月漏单；列表仍按月过滤
-        const windowBegin = shiftDays(startDate, -62);
-        paymentRows = await fetchLinkbuxPayments(token, windowBegin, endDate);
+        const validationBegin = linkbuxValidationBeginDate(endDate);
+        const paidRows = await fetchLinkbuxMerchantCommissionsByPaidDate(
+          token,
+          validationBegin,
+          endDate,
+          startDate,
+          endDate,
+        );
+        let validationRows: LinkbuxMerchantCommissionRow[] = [];
+        try {
+          validationRows = await fetchLinkbuxMerchantCommissions(
+            token,
+            validationBegin,
+            endDate,
+          );
+        } catch {
+          validationRows = [];
+        }
+        detailRows = dedupeLinkbuxMerchantCommissionRows([...paidRows, ...validationRows]);
       } catch (err) {
-        fetchNote = err instanceof Error ? err.message : String(err);
+        detailError = err instanceof Error ? err.message : String(err);
       }
 
-      const payments = paymentRows
-        .map((row) => this.toPaymentLine(row))
-        .filter((line) => line.amountUsd > 0);
+      const fromDetails = this.paymentsFromMerchantCommissions(detailRows, month);
+      let paidInMonthUsd = fromDetails.paidInMonthUsd;
+      let paymentInProgressUsd = fromDetails.paymentInProgressUsd;
+      let monthPayments = fromDetails.payments;
 
-      const paidInMonthUsd = roundMoney(
-        payments
-          .filter((p) => isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`))
-          .reduce((s, p) => s + p.amountUsd, 0),
-      );
-      const paidInWindowUsd = roundMoney(
-        payments
-          .filter((p) => isLinkbuxPaidStatus(p.status))
-          .reduce((s, p) => s + p.amountUsd, 0),
-      );
-      const pendingFromRows = roundMoney(
-        payments
-          .filter((p) => linkbuxIsPendingPaymentStatus(p.status))
-          .reduce((s, p) => s + p.amountUsd, 0),
-      );
-      const paymentInProgressUsd =
-        cards.paymentInProgressUsd != null && cards.paymentInProgressUsd > 0
-          ? roundMoney(cards.paymentInProgressUsd)
-          : pendingFromRows;
+      /** 辅路径：付款历史列表（能通才用；失败不挡主路径） */
+      try {
+        const windowBegin = shiftDays(startDate, -62);
+        const paymentRows = await fetchLinkbuxPayments(token, windowBegin, endDate);
+        const historyLines = paymentRows
+          .map((row) => this.toPaymentLine(row))
+          .filter((line) => line.amountUsd > 0);
+        const histPaidMonth = roundMoney(
+          historyLines
+            .filter((p) => isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`))
+            .reduce((s, p) => s + p.amountUsd, 0),
+        );
+        const histPending = roundMoney(
+          historyLines
+            .filter((p) => linkbuxIsPendingPaymentStatus(p.status))
+            .reduce((s, p) => s + p.amountUsd, 0),
+        );
+        if (histPaidMonth > paidInMonthUsd) {
+          paidInMonthUsd = histPaidMonth;
+          monthPayments = historyLines.filter(
+            (p) =>
+              (isLinkbuxPaidStatus(p.status) && p.paidDate?.startsWith(`${month}-`)) ||
+              linkbuxIsPendingPaymentStatus(p.status),
+          );
+        }
+        if (histPending > paymentInProgressUsd) {
+          paymentInProgressUsd = histPending;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/token|1001|1002/i.test(msg)) {
+          notes.push(
+            'Payment Summary 列表接口不可用（渠道 Token 通常只能拉结算明细）。本月已支付改按 Payment Details 的 paid_date 汇总。',
+          );
+        } else {
+          notes.push(`付款历史列表未取到：${msg}`);
+        }
+      }
 
-      const monthPayments = payments
-        .filter((p) => {
-          if (isLinkbuxPaidStatus(p.status)) {
-            return Boolean(p.paidDate?.startsWith(`${month}-`));
-          }
-          if (linkbuxIsPendingPaymentStatus(p.status)) {
-            const d = p.requestDate || p.paidDate;
-            return !d || d.startsWith(`${month}-`) || paymentInProgressUsd > 0;
-          }
-          return false;
-        })
-        .sort((a, b) => String(b.paidDate || b.requestDate || '').localeCompare(String(a.paidDate || a.requestDate || '')));
+      if (cards.paymentInProgressUsd != null && cards.paymentInProgressUsd > 0) {
+        paymentInProgressUsd = roundMoney(cards.paymentInProgressUsd);
+      }
+
+      if (detailError && monthPayments.length === 0 && paidInMonthUsd <= 0) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd:
+            cards.availableToWithdrawUsd != null
+              ? roundMoney(cards.availableToWithdrawUsd)
+              : null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd:
+            cards.totalCommissionPaidUsd != null
+              ? roundMoney(cards.totalCommissionPaidUsd)
+              : 0,
+          payments: [],
+          orderSide,
+          error: detailError,
+          note: notes.join(' ') || undefined,
+        };
+      }
+
+      monthPayments = [...monthPayments].sort((a, b) =>
+        String(b.paidDate || b.requestDate || '').localeCompare(
+          String(a.paidDate || a.requestDate || ''),
+        ),
+      );
 
       return {
         channelAccountId: account.id,
@@ -244,11 +312,10 @@ export class CommissionPayoutService {
         paidInWindowUsd:
           cards.totalCommissionPaidUsd != null && cards.totalCommissionPaidUsd > 0
             ? roundMoney(cards.totalCommissionPaidUsd)
-            : paidInWindowUsd,
+            : paidInMonthUsd,
         payments: monthPayments,
         orderSide,
-        note: fetchNote || undefined,
-        error: fetchNote && monthPayments.length === 0 ? fetchNote : undefined,
+        note: notes.join(' ') || undefined,
       };
     } catch (err) {
       return {
@@ -281,6 +348,64 @@ export class CommissionPayoutService {
       amountUsd: roundMoney(amount),
       status: String(row.status ?? '').trim() || '—',
       type: String(row.type ?? '').trim() || '—',
+    };
+  }
+
+  /**
+   * 从 merchant_commission 明细按 payment_id + paid_date 合成打款行。
+   */
+  private paymentsFromMerchantCommissions(
+    rows: LinkbuxMerchantCommissionRow[],
+    month: string,
+  ): {
+    paidInMonthUsd: number;
+    paymentInProgressUsd: number;
+    payments: CommissionPayoutPaymentLine[];
+  } {
+    const paidBuckets = new Map<string, CommissionPayoutPaymentLine>();
+    let paymentInProgressUsd = 0;
+
+    for (const row of rows) {
+      const amount = parseLbMoney(row.sale_comm);
+      if (amount <= 0) continue;
+      const paidDate = parseLbYmd(row.paid_date);
+      const settlementDate = parseLbYmd(row.settlement_date);
+      const paymentId =
+        row.payment_id != null && String(row.payment_id).trim() && String(row.payment_id) !== '0'
+          ? String(row.payment_id).trim()
+          : '';
+
+      if (paidDate) {
+        if (!paidDate.startsWith(`${month}-`)) continue;
+        const key = `${paymentId || 'no-pid'}|${paidDate}`;
+        const prev = paidBuckets.get(key);
+        if (prev) {
+          prev.amountUsd = roundMoney(prev.amountUsd + amount);
+        } else {
+          paidBuckets.set(key, {
+            paymentId,
+            paidDate,
+            requestDate: settlementDate,
+            amountUsd: roundMoney(amount),
+            status: 'Paid',
+            type: String(row.settlement_type ?? '').trim() || '—',
+          });
+        }
+        continue;
+      }
+
+      // 有 payment_id、无 paid_date → 在途
+      if (paymentId) {
+        paymentInProgressUsd += amount;
+      }
+    }
+
+    const payments = [...paidBuckets.values()];
+    const paidInMonthUsd = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
+    return {
+      paidInMonthUsd,
+      paymentInProgressUsd: roundMoney(paymentInProgressUsd),
+      payments,
     };
   }
 
@@ -364,4 +489,20 @@ function shiftDays(ymd: string, delta: number): string {
   const d = new Date(`${ymd}T12:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + delta);
   return d.toISOString().slice(0, 10);
+}
+
+function parseLbMoney(v: unknown): number {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const n = parseFloat(String(v).replace(/[$,\s]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parseLbYmd(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s || s.toLowerCase() === 'null' || s === '-' || s === '0000-00-00') return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{2})-(\d{2})-(\d{4})/);
+  if (m) return `${m[3]}-${m[1]}-${m[2]}`;
+  return null;
 }

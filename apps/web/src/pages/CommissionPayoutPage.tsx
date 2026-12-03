@@ -243,8 +243,13 @@ export default function CommissionPayoutPage() {
                   {account.error ? (
                     <Alert type="error" showIcon message={account.error} style={{ marginBottom: 12 }} />
                   ) : null}
-                  {account.note && !account.error ? (
-                    <Alert type="warning" showIcon message={account.note} style={{ marginBottom: 12 }} />
+                  {account.note ? (
+                    <Alert
+                      type={account.error ? 'info' : 'warning'}
+                      showIcon
+                      message={account.note}
+                      style={{ marginBottom: 12 }}
+                    />
                   ) : null}
                   <Row gutter={[16, 16]} style={{ marginBottom: 12 }}>
                     <Col xs={12} md={6}>

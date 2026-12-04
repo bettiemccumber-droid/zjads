@@ -361,6 +361,21 @@ export class AdSourcesService {
 
     let upserted = 0;
     for (const row of rows) {
+      const existing = await this.prisma.adCampaignDaily.findUnique({
+        where: {
+          ownerUserId_date_customerId_campaignId: {
+            ownerUserId,
+            date: new Date(row.date),
+            customerId: row.customerId,
+            campaignId: row.campaignId,
+          },
+        },
+        select: { source: true },
+      });
+      /** 结算广告费以 Google Ads API 为准，Sheet 不覆盖 API 行 */
+      if (existing?.source === 'google_ads_api') {
+        continue;
+      }
       await this.prisma.adCampaignDaily.upsert({
         where: {
           ownerUserId_date_customerId_campaignId: {
@@ -404,6 +419,7 @@ export class AdSourcesService {
           avgCpc: row.avgCpc,
           maxCpc: row.maxCpc,
           currency: row.currency,
+          source: 'sheet',
         },
       });
       upserted += 1;

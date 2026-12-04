@@ -37,6 +37,21 @@ export interface GoogleIdentityVerification {
   actionUrl: string;
 }
 
+/** Google Ads 系列日指标（结算/日报入库用） */
+export interface GoogleAdsCampaignDailyMetric {
+  date: string;
+  customerId: string;
+  campaignId: string;
+  campaignName: string;
+  campaignStatus: string;
+  currency: string;
+  impressions: number;
+  clicks: number;
+  cost: number;
+  campaignBudget: number;
+  avgCpc: number;
+}
+
 /**
  * 未完成或失败的广告客户验证，不能拿来投放。
  */
@@ -299,6 +314,30 @@ export class GoogleAdsClient {
   }
 
   /**
+   * 拉取子账号在日期区间内的系列日花费（含已移除系列历史花费）。
+   */
+  async queryCampaignDailyMetrics(
+    customerId: string,
+    startDate: string,
+    endDate: string,
+    credentials: GoogleAdsCredentials,
+  ): Promise<GoogleAdsCampaignDailyMetric[]> {
+    const cid = digitsOnly(customerId);
+    if (!cid || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return [];
+    }
+    const query = [
+      'SELECT campaign.id, campaign.name, campaign.status, campaign_budget.amount_micros,',
+      'segments.date, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.average_cpc,',
+      'customer.currency_code',
+      'FROM campaign',
+      `WHERE segments.date BETWEEN '${startDate}' AND '${endDate}'`,
+    ].join(' ');
+    const results = await this.searchAll(cid, query, credentials);
+    return parseCampaignDailyMetrics(results, cid);
+  }
+
+  /**
    * 查出系列绑定的预算资源名。只读 GAQL，不改任何本地报表数据。
    */
   async lookupCampaignBudgetResource(
@@ -420,6 +459,55 @@ export class GoogleAdsClient {
     });
     return token;
   }
+}
+
+/**
+ * 解析 googleAds:search 返回的系列日指标行。
+ */
+export function parseCampaignDailyMetrics(
+  results: unknown[],
+  fallbackCustomerId = '',
+): GoogleAdsCampaignDailyMetric[] {
+  const rows: GoogleAdsCampaignDailyMetric[] = [];
+  for (const item of results) {
+    const record = asRecord(item);
+    const campaign = asRecord(record.campaign);
+    const metrics = asRecord(record.metrics);
+    const segments = asRecord(record.segments);
+    const customer = asRecord(record.customer);
+    const budget = asRecord(record.campaignBudget);
+    const date = typeof segments.date === 'string' ? segments.date.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const campaignId = digitsOnly(String(campaign.id ?? ''));
+    if (!campaignId) continue;
+    const costMicros = Number(metrics.costMicros ?? 0);
+    const avgCpcMicros = Number(metrics.averageCpc ?? 0);
+    const budgetMicros = Number(budget.amountMicros ?? 0);
+    const customerId =
+      digitsOnly(String(customer.id ?? '')) || digitsOnly(fallbackCustomerId);
+    rows.push({
+      date,
+      customerId,
+      campaignId,
+      campaignName: typeof campaign.name === 'string' ? campaign.name : '',
+      campaignStatus: typeof campaign.status === 'string' ? campaign.status : '',
+      currency:
+        typeof customer.currencyCode === 'string' && customer.currencyCode
+          ? customer.currencyCode.toUpperCase()
+          : 'USD',
+      impressions: Math.max(0, Math.round(Number(metrics.impressions ?? 0))),
+      clicks: Math.max(0, Math.round(Number(metrics.clicks ?? 0))),
+      cost: microsToAmount(costMicros),
+      campaignBudget: microsToAmount(budgetMicros),
+      avgCpc: microsToAmount(avgCpcMicros),
+    });
+  }
+  return rows;
+}
+
+function microsToAmount(micros: number): number {
+  if (!Number.isFinite(micros)) return 0;
+  return Math.round((micros / 1_000_000) * 10000) / 10000;
 }
 
 function digitsOnly(value: string): string {

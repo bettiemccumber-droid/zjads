@@ -115,6 +115,7 @@ interface PaymentsSyncPlatformResult {
 
 interface PaymentsSyncResult {
   month: string;
+  source?: 'commission_payout_snapshot' | 'live_api';
   platforms: PaymentsSyncPlatformResult[];
 }
 
@@ -144,19 +145,29 @@ function summarizePaymentsSync(result: PaymentsSyncResult): {
     .filter((p) => p.failed > 0)
     .map((p) => p.platform)
     .slice(0, 4);
+  const fromCache = result.source !== 'live_api';
+  const sourceHint = fromCache ? '（来自佣金打款缓存）' : '（已重新打联盟）';
   if (synced === 0 && failed === 0) {
     return { type: 'warning', text: '没有可同步的联盟账号打款数据' };
   }
   if (failed > 0 && synced === 0) {
     return {
       type: 'error',
-      text: `打款同步失败（${failedNames.join('、') || '全部平台'}）。请检查账号 Token 后重试。`,
+      text: fromCache
+        ? `未能从佣金打款缓存填入（${failedNames.join('、') || '全部'}）。请先打开「佣金打款情况」点同步，再回结算页重试。`
+        : `打款同步失败（${failedNames.join('、') || '全部平台'}）。请检查账号 Token 后重试。`,
     };
   }
-  const failHint = failed > 0 ? `；${failed} 个账号失败（${failedNames.join('、')}）` : '';
+  const failHint = failed > 0 ? `；${failed} 个账号未写入（${failedNames.join('、')}）` : '';
+  if (synced > 0 && recv <= 0 && actual <= 0) {
+    return {
+      type: 'warning',
+      text: `已读 ${synced} 个账号${sourceHint}，但本月应收/实收均为 $0（Request/Paid 不在该月）。可先在佣金打款核对，或手工改单元格。${failHint}`,
+    };
+  }
   return {
     type: failed > 0 ? 'warning' : 'success',
-    text: `已同步 ${synced} 个账号：应收合计 $${recv.toFixed(2)}，实收合计 $${actual.toFixed(2)}${failHint}`,
+    text: `已填入 ${synced} 个账号${sourceHint}：应收 $${recv.toFixed(2)}，实收 $${actual.toFixed(2)}${failHint}`,
   };
 }
 
@@ -206,7 +217,13 @@ export default function SettlementClassicMonthlyPanel({
   const [payoutDraft, setPayoutDraft] = useState<PayoutDraft>({});
   const [savingPayout, setSavingPayout] = useState(false);
   const [syncingPayments, setSyncingPayments] = useState(false);
+  const [syncingAdSpend, setSyncingAdSpend] = useState(false);
+  const [syncingAccount, setSyncingAccount] = useState(false);
   const [paymentsSyncNote, setPaymentsSyncNote] = useState<{
+    type: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const [adSpendSyncNote, setAdSpendSyncNote] = useState<{
     type: 'success' | 'warning' | 'error' | 'info';
     text: string;
   } | null>(null);
@@ -246,7 +263,71 @@ export default function SettlementClassicMonthlyPanel({
 
   useEffect(() => {
     setPaymentsSyncNote(null);
+    setAdSpendSyncNote(null);
   }, [monthStr, effectiveScopeUserId]);
+
+  /**
+   * 从 Google Ads API 拉本月广告费，写入后再刷新报表。
+   */
+  const syncGoogleAdsSpend = useCallback(async () => {
+    if (isAdmin && scopeUserId == null) {
+      message.warning('全公司视图请先选员工，再同步该员工的 Google 广告费');
+      return;
+    }
+    setSyncingAdSpend(true);
+    setAdSpendSyncNote({ type: 'info', text: '正在从 Google Ads API 同步广告费…' });
+    try {
+      const body: { month: string; userId?: string } = { month: monthStr };
+      if (effectiveScopeUserId != null) {
+        body.userId = String(effectiveScopeUserId);
+      }
+      const { data } = await api.post<
+        ApiResult<{
+          upserted: number;
+          costUsd: number;
+          syncedCount: number;
+          noPermissionCount: number;
+          failedCount: number;
+          customers: Array<{
+            customerId: string;
+            upserted: number;
+            costUsd: number;
+            status: 'synced' | 'no_permission' | 'failed' | 'skipped';
+            error?: string;
+          }>;
+        }>
+      >('/reports/settlement-monthly/sync-google-ads-spend', body, { timeout: 300_000 });
+      if (!data.success) {
+        setAdSpendSyncNote({ type: 'error', text: data.message || '广告费同步失败' });
+        message.error(data.message || '广告费同步失败');
+        return;
+      }
+      const synced = data.data.syncedCount ?? 0;
+      const noPerm = data.data.noPermissionCount ?? 0;
+      const failed = data.data.failedCount ?? 0;
+      const cost = Number(data.data.costUsd ?? 0).toFixed(2);
+      const parts = [`API 成功 ${synced} 个（$${cost}）`];
+      if (noPerm > 0) parts.push(`无权限沿用 Sheet ${noPerm} 个`);
+      if (failed > 0) parts.push(`其它失败 ${failed} 个`);
+      const text = parts.join('；');
+      const noteType = failed > 0 ? 'error' : noPerm > 0 ? 'warning' : 'success';
+      setAdSpendSyncNote({ type: noteType, text });
+      if (failed > 0) message.error(text);
+      else if (noPerm > 0) message.warning(text);
+      else message.success(text);
+      await loadReport();
+    } catch (error) {
+      const raw =
+        typeof error === 'object' && error && 'response' in error
+          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+          : undefined;
+      const text = typeof raw === 'string' && raw ? raw : '广告费同步失败或超时，请稍后重试';
+      setAdSpendSyncNote({ type: 'error', text });
+      message.error(text);
+    } finally {
+      setSyncingAdSpend(false);
+    }
+  }, [isAdmin, scopeUserId, monthStr, effectiveScopeUserId, loadReport]);
 
   /**
    * 从各联盟 Payment API 拉应收/实收，写入后再刷新报表。
@@ -257,7 +338,10 @@ export default function SettlementClassicMonthlyPanel({
       return;
     }
     setSyncingPayments(true);
-    setPaymentsSyncNote({ type: 'info', text: '正在从各联盟后台同步打款，通常需要一两分钟…' });
+    setPaymentsSyncNote({
+      type: 'info',
+      text: '正在从「佣金打款」缓存填入应收/实收…',
+    });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
       if (effectiveScopeUserId != null) {
@@ -288,6 +372,81 @@ export default function SettlementClassicMonthlyPanel({
       setPaymentsSyncNote({ type: 'error', text });
       message.error(text);
     } finally {
+      setSyncingPayments(false);
+    }
+  }, [effectiveScopeUserId, isAdmin, loadReport, monthStr, scopeUserId]);
+
+  /**
+   * 一键核算：Google 广告费 + 各联盟应收/实收。
+   */
+  const syncAccount = useCallback(async () => {
+    if (isAdmin && scopeUserId == null) {
+      message.warning('全公司视图请先选员工，再一键核算');
+      return;
+    }
+    setSyncingAccount(true);
+    setSyncingAdSpend(true);
+    setSyncingPayments(true);
+    setAdSpendSyncNote({ type: 'info', text: '正在同步 Google 广告费…' });
+    setPaymentsSyncNote({ type: 'info', text: '广告费完成后将同步各联盟打款…' });
+    try {
+      const body: { month: string; userId?: string } = { month: monthStr };
+      if (effectiveScopeUserId != null) {
+        body.userId = String(effectiveScopeUserId);
+      }
+      const { data } = await api.post<
+        ApiResult<{
+          adSpend: {
+            syncedCount: number;
+            noPermissionCount: number;
+            failedCount: number;
+            costUsd: number;
+            mccBoundCount: number;
+          };
+          payments: PaymentsSyncResult;
+        }>
+      >('/reports/settlement-monthly/sync-account', body, { timeout: 600_000 });
+      if (!data.success) {
+        setAdSpendSyncNote({ type: 'error', text: data.message || '核算失败' });
+        setPaymentsSyncNote({ type: 'error', text: data.message || '核算失败' });
+        message.error(data.message || '核算失败');
+        return;
+      }
+      const ad = data.data.adSpend;
+      const adParts = [`API ${ad.syncedCount} 个（$${Number(ad.costUsd ?? 0).toFixed(2)}）`];
+      if (ad.mccBoundCount > 0) adParts.push(`新绑 MCC ${ad.mccBoundCount}`);
+      if (ad.noPermissionCount > 0) adParts.push(`无权限沿用 Sheet ${ad.noPermissionCount}`);
+      if (ad.failedCount > 0) adParts.push(`失败 ${ad.failedCount}`);
+      const adText = `广告费：${adParts.join('，')}`;
+      const adType = ad.failedCount > 0 ? 'error' : ad.noPermissionCount > 0 ? 'warning' : 'success';
+      setAdSpendSyncNote({ type: adType, text: adText });
+
+      const paySummary = summarizePaymentsSync(data.data.payments);
+      setPaymentsSyncNote(paySummary);
+
+      const overall =
+        ad.failedCount > 0 || paySummary.type === 'error'
+          ? 'error'
+          : ad.noPermissionCount > 0 || paySummary.type === 'warning'
+            ? 'warning'
+            : 'success';
+      const overallText = `${adText}；${paySummary.text}`;
+      if (overall === 'success') message.success(overallText);
+      else if (overall === 'warning') message.warning(overallText);
+      else message.error(overallText);
+      await loadReport();
+    } catch (error) {
+      const raw =
+        typeof error === 'object' && error && 'response' in error
+          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+          : undefined;
+      const text = typeof raw === 'string' && raw ? raw : '一键核算失败或超时，请稍后重试';
+      setAdSpendSyncNote({ type: 'error', text });
+      setPaymentsSyncNote({ type: 'error', text });
+      message.error(text);
+    } finally {
+      setSyncingAccount(false);
+      setSyncingAdSpend(false);
       setSyncingPayments(false);
     }
   }, [effectiveScopeUserId, isAdmin, loadReport, monthStr, scopeUserId]);
@@ -986,17 +1145,28 @@ export default function SettlementClassicMonthlyPanel({
           <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
             刷新
           </Button>
-          <Tooltip title="从各联盟 Payment 接口拉取本月应收/实收（账期佣金仍看订单库）">
+          <Tooltip title="同步 Google 广告费，并从「佣金打款」缓存填入应收/实收">
+            <Button
+              type="primary"
+              icon={<SyncOutlined />}
+              onClick={() => void syncAccount()}
+              loading={syncingAccount}
+              disabled={loading || syncingAdSpend || syncingPayments}
+            >
+              一键核算
+            </Button>
+          </Tooltip>
+          <Tooltip title="直接取「佣金打款情况」已同步数据，填入本月应收/实收（不必再打联盟）">
             <Button
               icon={<SyncOutlined />}
               onClick={() => void syncPayments()}
-              loading={syncingPayments}
-              disabled={loading}
+              loading={syncingPayments && !syncingAccount}
+              disabled={loading || syncingAccount}
             >
-              同步打款
+              同步应收/实收
             </Button>
           </Tooltip>
-          <Button type="primary" icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
+          <Button icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
             导出 Excel
           </Button>
         </Space>
@@ -1017,26 +1187,47 @@ export default function SettlementClassicMonthlyPanel({
         <div className="sr-section-head">
           <h3>广告费</h3>
           {canEditAdSpend && (
-            <Button
-              type="primary"
-              size="small"
-              icon={<SaveOutlined />}
-              loading={savingAdSpend}
-              onClick={() => void saveAdSpend()}
-            >
-              保存广告费
-            </Button>
+            <Space size={8}>
+              <Button
+                size="small"
+                icon={<SyncOutlined />}
+                loading={syncingAdSpend && !syncingAccount}
+                disabled={syncingAccount}
+                onClick={() => void syncGoogleAdsSpend()}
+              >
+                同步广告费
+              </Button>
+              <Button
+                type="primary"
+                size="small"
+                icon={<SaveOutlined />}
+                loading={savingAdSpend}
+                onClick={() => void saveAdSpend()}
+              >
+                保存广告费
+              </Button>
+            </Space>
           )}
         </div>
         <div className="sr-section-body">
-          <Spin spinning={loading}>
+          <Spin spinning={loading || syncingAdSpend}>
+            {adSpendSyncNote && (
+              <Alert
+                type={adSpendSyncNote.type}
+                showIcon
+                closable
+                style={{ margin: '0 0 12px' }}
+                message={adSpendSyncNote.text}
+                onClose={() => setAdSpendSyncNote(null)}
+              />
+            )}
             {report?.adSpendSplitPending && (
               <Alert
                 type="warning"
                 showIcon
                 style={{ margin: '0 0 12px' }}
                 message="MCC 子账号未绑定"
-                description="库内广告费已临时汇总到第一个 MCC 行。请对每个 MCC 重新导入 Sheet 后点刷新，才能与广告系列分析按 MCC 一一对应。"
+                description="广告费已临时汇总到第一个 MCC 行。请先在投放里同步各 MCC 子账号，再点「同步广告费」或「一键核算」自动绑定；也可导入 Sheet。"
               />
             )}
             <div className="sr-table-wrap">
@@ -1045,7 +1236,7 @@ export default function SettlementClassicMonthlyPanel({
                   <tr>
                     <th>MCC</th>
                     <th>币种</th>
-                    <th>库内广告费(原币)</th>
+                    <th>Google广告费(原币)</th>
                     <th>补差额($)</th>
                     <th>广告费(原币,可改)</th>
                     <th>折美金($)</th>
@@ -1163,8 +1354,24 @@ export default function SettlementClassicMonthlyPanel({
       </div>
 
       <div className="sr-section">
-        <div className="sr-section-head sr-section-head-title-only">
+        <div className="sr-section-head">
           <h3>佣金明细</h3>
+          {canEdit && (
+            <Space size={8}>
+              <Tooltip title="从「佣金打款情况」缓存填入下方应收/实收">
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<SyncOutlined />}
+                  loading={syncingPayments && !syncingAccount}
+                  disabled={loading || syncingAccount}
+                  onClick={() => void syncPayments()}
+                >
+                  同步应收/实收
+                </Button>
+              </Tooltip>
+            </Space>
+          )}
         </div>
         <div className="sr-section-body">
           <Spin spinning={loading || syncingPayments}>
@@ -1184,9 +1391,28 @@ export default function SettlementClassicMonthlyPanel({
                 showIcon
                 style={{ margin: '12px 16px 0' }}
                 message="全公司视图"
-                description="各列应收/实收来自各员工已保存的数据。按员工查看时请先在上方选择该员工，再点「同步打款」。"
+                description="各列应收/实收来自各员工已保存的数据。按员工查看时请先在上方选择该员工，再点「同步应收/实收」或「一键核算」。"
               />
             )}
+            {canEdit &&
+              !(isAdmin && scopeUserId == null) &&
+              receivableTotalUsd <= 0 &&
+              actualTotalUsd <= 0 &&
+              !syncingPayments &&
+              !paymentsSyncNote && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ margin: '12px 16px 0' }}
+                  message="应收/实收尚未填入"
+                  description="账期/失效自动来自订单。应收/实收可直接取「佣金打款情况」缓存：请先在打款页同步过，再点「同步应收/实收」或「一键核算」。"
+                  action={
+                    <Button size="small" type="primary" onClick={() => void syncPayments()}>
+                      立即同步
+                    </Button>
+                  }
+                />
+              )}
             {!cols.length ? (
               <Empty description="暂无平台账号" style={{ padding: 24 }} />
             ) : (

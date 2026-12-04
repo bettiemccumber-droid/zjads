@@ -32,6 +32,8 @@ import { SettlementFamestaPaymentsSyncService } from './settlement-famesta-payme
 import { SettlementCollabglowPaymentsSyncService } from './settlement-collabglow-payments-sync.service';
 import { SettlementBrandsparkhubPaymentsSyncService } from './settlement-brandsparkhub-payments-sync.service';
 import { SettlementAllPaymentsSyncService } from './settlement-all-payments-sync.service';
+import { SettlementGoogleAdsSpendSyncService } from './settlement-google-ads-spend-sync.service';
+import { SettlementAccountSyncService } from './settlement-account-sync.service';
 import { SettlementRewardooPaymentsSyncService } from './settlement-rewardoo-payments-sync.service';
 import { CommissionPayoutService } from './commission-payout.service';
 
@@ -122,6 +124,10 @@ class SaveSettlementActualCommissionDto {
   @IsString()
   userId?: string;
 
+  /** true=重新打联盟 Payment API；默认 false=直接取「佣金打款」缓存 */
+  @IsOptional()
+  live?: boolean;
+
   /** @deprecated 使用 halfValues */
   @IsOptional()
   @IsObject()
@@ -201,6 +207,8 @@ export class ReportsController {
     private readonly settlementCollabglowPaymentsSync: SettlementCollabglowPaymentsSyncService,
     private readonly settlementBrandsparkhubPaymentsSync: SettlementBrandsparkhubPaymentsSyncService,
     private readonly settlementAllPaymentsSync: SettlementAllPaymentsSyncService,
+    private readonly settlementGoogleAdsSpendSync: SettlementGoogleAdsSpendSyncService,
+    private readonly settlementAccountSync: SettlementAccountSyncService,
     private readonly commissionPayout: CommissionPayoutService,
   ) {}
 
@@ -337,19 +345,58 @@ export class ReportsController {
     );
   }
 
-  /** 一次同步全部平台打款数据 */
+  /** 写入结算应收/实收：默认取「佣金打款」缓存；body.live=true 才再打联盟 */
   @Post('settlement-monthly/sync-all-payments')
   async syncSettlementAllPayments(
     @CurrentUser() user: AuthUser,
     @Body() body: SaveSettlementActualCommissionDto,
   ) {
     const queryUserId = body.userId ? parseInt(body.userId, 10) : undefined;
+    const live = body.live === true;
     const result = await this.settlementAllPaymentsSync.syncForMonth(
       user,
       body.month,
       queryUserId,
+      { live },
     );
-    return ok(result, '全部平台打款已同步');
+    return ok(
+      result,
+      live ? '已从联盟 Payment API 刷新应收/实收' : '已从佣金打款缓存填入应收/实收',
+    );
+  }
+
+  /** 从 Google Ads API 同步本月广告费；无权限 MCC 沿用 Sheet，不整批失败 */
+  @Post('settlement-monthly/sync-google-ads-spend')
+  async syncSettlementGoogleAdsSpend(
+    @CurrentUser() user: AuthUser,
+    @Body() body: SaveSettlementActualCommissionDto,
+  ) {
+    const queryUserId = body.userId ? parseInt(body.userId, 10) : undefined;
+    const result = await this.settlementGoogleAdsSpendSync.syncForMonth(
+      user,
+      body.month,
+      queryUserId,
+    );
+    const msg =
+      result.noPermissionCount > 0 || result.failedCount > 0
+        ? `广告费同步完成：API ${result.syncedCount}，无权限沿用 Sheet ${result.noPermissionCount}，失败 ${result.failedCount}`
+        : 'Google 广告费已同步';
+    return ok(result, msg);
+  }
+
+  /** 一键核算：Google 广告费 + 各联盟应收/实收 */
+  @Post('settlement-monthly/sync-account')
+  async syncSettlementAccount(
+    @CurrentUser() user: AuthUser,
+    @Body() body: SaveSettlementActualCommissionDto,
+  ) {
+    const queryUserId = body.userId ? parseInt(body.userId, 10) : undefined;
+    const result = await this.settlementAccountSync.syncForMonth(
+      user,
+      body.month,
+      queryUserId,
+    );
+    return ok(result, '结算核算同步完成');
   }
 
   /** 从 LinkBux Payment Details API 同步 LB 列应收/实收 */

@@ -8,6 +8,7 @@ import { SettlementLinkhaitaoPaymentsSyncService } from './settlement-linkhaitao
 import { SettlementPartnermaticPaymentsSyncService } from './settlement-partnermatic-payments-sync.service';
 import { SettlementRewardooPaymentsSyncService } from './settlement-rewardoo-payments-sync.service';
 import { SettlementUltrainfluencePaymentsSyncService } from './settlement-ultrainfluence-payments-sync.service';
+import { SettlementFromPayoutSnapshotService } from './settlement-from-payout-snapshot.service';
 
 export interface AllPaymentsSyncPlatformLine {
   displayName: string;
@@ -19,6 +20,8 @@ export interface AllPaymentsSyncPlatformLine {
 
 export interface AllPaymentsSyncResult {
   month: string;
+  /** commission_payout_snapshot=读佣金打款缓存；live_api=再打联盟 */
+  source: 'commission_payout_snapshot' | 'live_api';
   platforms: Array<{
     platform: string;
     synced: number;
@@ -28,11 +31,12 @@ export interface AllPaymentsSyncResult {
 }
 
 /**
- * 按平台顺序同步全部打款数据（写入各渠道账号所属员工 scope）
+ * 结算应收/实收同步：默认直接取「佣金打款」缓存；live=true 时才重新打联盟 API。
  */
 @Injectable()
 export class SettlementAllPaymentsSyncService {
   constructor(
+    private readonly fromSnapshot: SettlementFromPayoutSnapshotService,
     private readonly rewardoo: SettlementRewardooPaymentsSyncService,
     private readonly linkbux: SettlementLinkbuxPaymentsSyncService,
     private readonly linkhaitao: SettlementLinkhaitaoPaymentsSyncService,
@@ -44,6 +48,67 @@ export class SettlementAllPaymentsSyncService {
   ) {}
 
   async syncForMonth(
+    user: AuthUser,
+    month: string,
+    queryUserId?: number,
+    opts?: { live?: boolean },
+  ): Promise<AllPaymentsSyncResult> {
+    if (!opts?.live) {
+      return this.syncFromPayoutSnapshot(user, month, queryUserId);
+    }
+    return this.syncFromLiveApis(user, month, queryUserId);
+  }
+
+  /**
+   * 从佣金打款本地缓存导入（快，与打款页同源）
+   */
+  private async syncFromPayoutSnapshot(
+    user: AuthUser,
+    month: string,
+    queryUserId?: number,
+  ): Promise<AllPaymentsSyncResult> {
+    const result = await this.fromSnapshot.importForMonth(user, month, queryUserId);
+    const byPlatform = new Map<
+      string,
+      {
+        synced: number;
+        failed: number;
+        lines: AllPaymentsSyncPlatformLine[];
+      }
+    >();
+
+    for (const line of result.synced) {
+      const platform = line.platformCode || 'unknown';
+      const bucket = byPlatform.get(platform) ?? { synced: 0, failed: 0, lines: [] };
+      const hasError = Boolean(line.error);
+      if (hasError) bucket.failed += 1;
+      else bucket.synced += 1;
+      bucket.lines.push({
+        displayName: line.displayName,
+        affiliateAlias: line.affiliateAlias,
+        receivableUsd: line.receivable.usdH1 + line.receivable.usdH2,
+        actualUsd: line.actual.usdH1 + line.actual.usdH2,
+        error: line.error,
+      });
+      byPlatform.set(platform, bucket);
+    }
+
+    return {
+      month,
+      source: 'commission_payout_snapshot',
+      platforms: [...byPlatform.entries()].map(([platform, v]) => ({
+        platform,
+        synced: v.synced,
+        failed: v.failed,
+        lines: v.lines,
+      })),
+    };
+  }
+
+  /**
+   * 原路径：逐平台打联盟 Payment API（慢，缓存为空或要强刷时用）
+   */
+  private async syncFromLiveApis(
     user: AuthUser,
     month: string,
     queryUserId?: number,
@@ -86,8 +151,7 @@ export class SettlementAllPaymentsSyncService {
           lines: lines.map((l) => ({
             displayName: l.displayName,
             affiliateAlias: l.affiliateAlias,
-            receivableUsd:
-              (l.receivable?.usdH1 ?? 0) + (l.receivable?.usdH2 ?? 0),
+            receivableUsd: (l.receivable?.usdH1 ?? 0) + (l.receivable?.usdH2 ?? 0),
             actualUsd: (l.actual?.usdH1 ?? 0) + (l.actual?.usdH2 ?? 0),
             error: l.error,
           })),
@@ -97,6 +161,6 @@ export class SettlementAllPaymentsSyncService {
       }
     }
 
-    return { month, platforms };
+    return { month, source: 'live_api', platforms };
   }
 }

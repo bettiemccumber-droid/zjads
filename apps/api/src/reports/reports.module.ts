@@ -16,8 +16,12 @@ import { SettlementBrandsparkhubPaymentsSyncService } from './settlement-brandsp
 import { SettlementAllPaymentsSyncService } from './settlement-all-payments-sync.service';
 import { SettlementRewardooPaymentsSyncService } from './settlement-rewardoo-payments-sync.service';
 import { SettlementUsdCnyRateService } from './settlement-usd-cny-rate.service';
+import { SettlementGoogleAdsSpendSyncService } from './settlement-google-ads-spend-sync.service';
+import { SettlementAccountSyncService } from './settlement-account-sync.service';
+import { SettlementFromPayoutSnapshotService } from './settlement-from-payout-snapshot.service';
 import { CommissionPayoutService } from './commission-payout.service';
 import { CryptoService } from '../common/crypto.service';
+import { GoogleAdsClient } from '../ads-automation/google-ads.client';
 
 @Module({
   controllers: [ReportsController],
@@ -38,6 +42,10 @@ import { CryptoService } from '../common/crypto.service';
     SettlementCollabglowPaymentsSyncService,
     SettlementBrandsparkhubPaymentsSyncService,
     SettlementAllPaymentsSyncService,
+    SettlementFromPayoutSnapshotService,
+    SettlementGoogleAdsSpendSyncService,
+    SettlementAccountSyncService,
+    GoogleAdsClient,
     CryptoService,
     SettlementMonthlyReportService,
   ],

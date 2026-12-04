@@ -369,10 +369,15 @@ export class SettlementGoogleAdsSpendSyncService {
     }>,
   ): Promise<number> {
     const dateFilter = buildOrderDateRangeFilter(startDate, endDate);
+    const cid = digits(customerId);
+    const customerIdVariants = cid.length === 10
+      ? [cid, `${cid.slice(0, 3)}-${cid.slice(3, 6)}-${cid.slice(6)}`]
+      : [cid, customerId].filter(Boolean);
+    /** Sheet 多为带横杠客户号，API 为纯数字；两种写法都清掉再写 API */
     await this.prisma.adCampaignDaily.deleteMany({
       where: {
         ownerUserId,
-        customerId,
+        customerId: { in: customerIdVariants },
         ...(dateFilter ? { date: dateFilter } : {}),
       },
     });
@@ -380,12 +385,12 @@ export class SettlementGoogleAdsSpendSyncService {
     let written = 0;
     for (const row of rows) {
       const parsed = parseCampaignName(row.campaignName);
-      const cid = digits(row.customerId) || customerId;
+      const rowCustomerId = digits(row.customerId) || cid || customerId;
       await this.prisma.adCampaignDaily.create({
         data: {
           ownerUserId,
           date: new Date(row.date),
-          customerId: cid,
+          customerId: rowCustomerId,
           campaignId: row.campaignId,
           campaignName: row.campaignName,
           campaignStatus: row.campaignStatus,

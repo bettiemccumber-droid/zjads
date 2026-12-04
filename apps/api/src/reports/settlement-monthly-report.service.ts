@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { resolveOrderCommissionBuckets } from '../common/order-commission-buckets.util';
+import {
+  expandGoogleCustomerIdVariants,
+  preferGoogleAdsApiDailyRows,
+} from '../common/ad-campaign-daily-source.util';
 import { buildOrderDateRangeFilter } from '../common/order-date-range.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -354,23 +358,23 @@ export class SettlementMonthlyReportService {
         splitBindingPending = true;
       }
 
+      const customerIdFilter = customerIds.length
+        ? { customerId: { in: expandGoogleCustomerIdVariants(customerIds) } }
+        : {};
       const where = {
         ownerUserId: src.ownerUserId,
         ...(dateFilter ? { date: dateFilter } : {}),
-        ...(customerIds.length ? { customerId: { in: customerIds } } : {}),
+        ...customerIdFilter,
       };
 
-      const agg = await this.prisma.adCampaignDaily.aggregate({
-        where,
-        _sum: { cost: true },
-      });
-      const sample = await this.prisma.adCampaignDaily.findFirst({
-        where,
-        select: { currency: true },
-        orderBy: { date: 'desc' },
-      });
-      const spendUsd = roundMoney(Number(agg._sum.cost ?? 0));
-      const currency = (sample?.currency || 'USD').toUpperCase();
+      const dailyRows = preferGoogleAdsApiDailyRows(
+        await this.prisma.adCampaignDaily.findMany({
+          where,
+          select: { date: true, customerId: true, cost: true, currency: true, source: true },
+        }),
+      );
+      const spendUsd = roundMoney(dailyRows.reduce((s, r) => s + Number(r.cost ?? 0), 0));
+      const currency = (dailyRows[0]?.currency || 'USD').toUpperCase();
       rows.push({
         mccLabel: src.name.trim() || `Sheet#${src.id}`,
         currency,

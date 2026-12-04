@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import axios from 'axios';
 import { UserRole } from '@prisma/client';
+import {
+  expandGoogleCustomerIdVariants,
+  normalizeGoogleCustomerId,
+} from '../common/ad-campaign-daily-source.util';
 import { AuthUser, isAdmin, resolveOwnerUserId } from '../common/ownership.util';
 import { buildOrderDateRangeFilter } from '../common/order-date-range.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -347,13 +351,33 @@ export class AdSourcesService {
     const datesInBatch = [...new Set(rows.map((r) => r.date))].sort();
     const customerIdsInBatch = [...new Set(rows.map((r) => r.customerId))];
 
+    const customerIdQuery = expandGoogleCustomerIdVariants(customerIdsInBatch);
+
+    /** 已有 Google Ads API 日报的 日×子账号：Sheet 不再写入（客户号去横杠对齐） */
+    const apiCovered = await this.prisma.adCampaignDaily.findMany({
+      where: {
+        ownerUserId,
+        customerId: { in: customerIdQuery },
+        date: buildOrderDateRangeFilter(datesInBatch[0], datesInBatch[datesInBatch.length - 1]),
+        source: 'google_ads_api',
+      },
+      select: { date: true, customerId: true },
+      distinct: ['date', 'customerId'],
+    });
+    const apiCoveredKeys = new Set(
+      apiCovered.map(
+        (r) =>
+          `${r.date.toISOString().slice(0, 10)}|${normalizeGoogleCustomerId(r.customerId)}`,
+      ),
+    );
+
     /** 仅清空本 Sheet 涉及日期与子账号，避免多 Sheet 批量导入时互相覆盖 */
     for (const dateStr of datesInBatch) {
       await this.prisma.adCampaignDaily.deleteMany({
         where: {
           ownerUserId,
           date: buildOrderDateRangeFilter(dateStr, dateStr),
-          customerId: { in: customerIdsInBatch },
+          customerId: { in: customerIdQuery },
           source: 'sheet',
         },
       });
@@ -361,6 +385,9 @@ export class AdSourcesService {
 
     let upserted = 0;
     for (const row of rows) {
+      if (apiCoveredKeys.has(`${row.date}|${normalizeGoogleCustomerId(row.customerId)}`)) {
+        continue;
+      }
       const existing = await this.prisma.adCampaignDaily.findUnique({
         where: {
           ownerUserId_date_customerId_campaignId: {

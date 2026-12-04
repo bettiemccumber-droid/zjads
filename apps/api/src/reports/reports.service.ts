@@ -1179,8 +1179,9 @@ export class ReportsService {
       const impressions = row.impressions;
       const clicks = prev.clicks + row.clicks;
       const cost = prev.cost + row.cost;
+      /** 联盟指标按商家日已全量挂到每一物理行；合并时只留一份，拒付与佣金同理不可累加 */
       const commission = prev.commission;
-      const rejectedCommission = prev.rejectedCommission + row.rejectedCommission;
+      const rejectedCommission = prev.rejectedCommission;
       const orderCount = prev.orderCount;
       const affiliateClicks = prev.affiliateClicks;
       const roi = cost > 0 ? (commission - cost) / cost : 0;

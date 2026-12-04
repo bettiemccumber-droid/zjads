@@ -204,6 +204,68 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+type SubmitFieldKind =
+  | 'keyword'
+  | 'negativeKeyword'
+  | 'headline'
+  | 'description'
+  | 'sitelink'
+  | 'callout'
+  | 'structuredSnippet'
+  | 'businessName'
+  | 'promotion'
+  | 'image'
+  | 'logo'
+  | 'campaign'
+  | 'budget'
+  | 'language'
+  | 'geo'
+  | 'ad';
+
+interface SubmitFieldError {
+  kind: SubmitFieldKind;
+  index: number;
+  message: string;
+}
+
+const FIELD_LABEL: Record<SubmitFieldKind, string> = {
+  keyword: '关键词',
+  negativeKeyword: '否定关键词',
+  headline: '标题',
+  description: '描述',
+  sitelink: '站内链接',
+  callout: '宣传信息',
+  structuredSnippet: '结构化摘要',
+  businessName: '商家名称',
+  promotion: '促销',
+  image: '广告图片',
+  logo: '商标',
+  campaign: '广告系列名称',
+  budget: '每日预算',
+  language: '广告语言',
+  geo: '投放地区',
+  ad: '广告文案',
+};
+
+const SINGLE_FIELD_KINDS = new Set<SubmitFieldKind>([
+  'businessName',
+  'promotion',
+  'campaign',
+  'budget',
+  'language',
+  'geo',
+  'ad',
+]);
+
+/**
+ * 字段错误在预览页上的位置说明，例如「关键词第 1 条」。
+ */
+function fieldPlace(field: Pick<SubmitFieldError, 'kind' | 'index'>): string {
+  const label = FIELD_LABEL[field.kind] ?? '内容';
+  if (SINGLE_FIELD_KINDS.has(field.kind)) return label;
+  return `${label}第 ${field.index + 1} 条`;
+}
+
 interface AdJob {
   id: string;
   status: string;
@@ -211,6 +273,7 @@ interface AdJob {
   progress: number;
   progressMessage: string;
   errorMessage: string | null;
+  fieldErrors?: SubmitFieldError[];
   mccCustomerId: string;
   channelAccountId?: number;
   targetCountry: string;
@@ -478,6 +541,47 @@ export default function AdJobReviewPage() {
   const [verifyingSitelinkIndex, setVerifyingSitelinkIndex] = useState<number | null>(null);
   const [verifyingAllSitelinks, setVerifyingAllSitelinks] = useState(false);
   const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
+  const [hiddenSubmitAlertKey, setHiddenSubmitAlertKey] = useState('');
+  const fieldErrors = job?.fieldErrors ?? [];
+  const fieldErrorKey = fieldErrors.map((item) => `${item.kind}:${item.index}:${item.message}`).join('|');
+  const submitAlertKey = `${job?.errorMessage ?? ''}|${fieldErrorKey}`;
+  const fieldErrorAt = (kind: SubmitFieldKind, index = 0) => (
+    fieldErrors.find((item) => item.kind === kind && item.index === index)?.message ?? ''
+  );
+  const replaceFieldErrors = (next: SubmitFieldError[]) => {
+    setJob((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        fieldErrors: next,
+        errorMessage: next.length
+          ? (next.length === 1
+            ? `${fieldPlace(next[0])}未通过 Google 审核，原因已标在对应内容上。`
+            : `还有 ${next.length} 处未通过 Google 审核，原因已标在对应内容上。`)
+          : null,
+      };
+    });
+  };
+  const dismissFieldError = (kind: SubmitFieldKind, index = 0) => {
+    replaceFieldErrors(fieldErrors.filter((item) => !(item.kind === kind && item.index === index)));
+  };
+  const removeFieldErrorAt = (kind: SubmitFieldKind, index: number) => {
+    replaceFieldErrors(fieldErrors.flatMap((item) => {
+      if (item.kind !== kind) return [item];
+      if (item.index === index) return [];
+      if (item.index > index) return [{ ...item, index: item.index - 1 }];
+      return [item];
+    }));
+  };
+  useEffect(() => {
+    if (!fieldErrorKey) return;
+    const first = fieldErrors[0];
+    if (!first) return;
+    document.getElementById(`ad-field-${first.kind}-${first.index}`)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center',
+    });
+  }, [fieldErrorKey]);
   // 用 ref 读脏标记，避免改系列名时重建 loadJob → 重新拉任务盖掉未保存的广告草稿
   const campaignNameDirtyRef = useRef(false);
   campaignNameDirtyRef.current = campaignNameDirty;
@@ -1166,20 +1270,28 @@ export default function AdJobReviewPage() {
         />
       ) : null}
 
-      {editable && job.errorMessage ? (
+      {editable && (job.errorMessage || fieldErrors.length) && hiddenSubmitAlertKey !== submitAlertKey ? (
         <Alert
-          type="warning"
+          type={fieldErrors.length ? 'error' : 'warning'}
           showIcon
           closable
           message={
-            /超字数|需在 1 到|超过 \d+ 个字符/.test(job.errorMessage)
-              ? '有文案超字数，请改短后发布'
-              : /文案校验未通过|自动进入预览/.test(job.errorMessage)
-                ? '生成未完全通过，请核对标红项'
-                : '部分文案已自动替换，请核对'
+            fieldErrors.length
+              ? (job.errorMessage || '有内容未通过 Google 审核')
+              : /超字数|需在 1 到|超过 \d+ 个字符/.test(job.errorMessage || '')
+                ? '有文案超字数，请改短后发布'
+                : /文案校验未通过|自动进入预览/.test(job.errorMessage || '')
+                  ? '生成未完全通过，请核对标红项'
+                  : '部分文案已自动替换，请核对'
           }
-          description={job.errorMessage}
-          onClose={() => setJob({ ...job, errorMessage: null })}
+          description={fieldErrors.length ? (
+            <div>
+              {fieldErrors.map((item) => (
+                <div key={`${item.kind}-${item.index}`}>{fieldPlace(item)}：{item.message}</div>
+              ))}
+            </div>
+          ) : job.errorMessage}
+          onClose={() => setHiddenSubmitAlertKey(submitAlertKey)}
         />
       ) : null}
 
@@ -1201,23 +1313,31 @@ export default function AdJobReviewPage() {
         <Row gutter={[16, 16]} className="ad-review__layout">
           <Col xs={24} lg={14} xl={15} className={`ad-review__main${generating ? ' is-locked' : ''}`}>
             <Card size="small" className="ad-review__card" title={`广告标题（${draft.headlines.length || previewHeadlines.length}/15）`}>
-              {previewHeadlines.map((text, index) => (
-                <div className={`ad-review__row${isOverLimit(text, HEADLINE_MAX) ? ' ad-review__row--over' : ''}`} key={`h-${index}`}>
+              {fieldErrorAt('ad') ? (
+                <div id="ad-field-ad-0" className="ad-review__field-over-tip" style={{ marginBottom: 8 }}>{fieldErrorAt('ad')}</div>
+              ) : null}
+              {previewHeadlines.map((text, index) => {
+                const rejected = fieldErrorAt('headline', index);
+                const over = isOverLimit(text, HEADLINE_MAX);
+                return (
+                <div id={`ad-field-headline-${index}`} className={`ad-review__row${over || rejected ? ' ad-review__row--over' : ''}`} key={`h-${index}`}>
                   <div className="ad-review__row-index">{index + 1}</div>
                   <div className="ad-review__row-main">
                     <Input
                       value={text}
-                      className={isOverLimit(text, HEADLINE_MAX) ? 'ad-review__input--over' : undefined}
-                      status={isOverLimit(text, HEADLINE_MAX) ? 'error' : undefined}
+                      className={over || rejected ? 'ad-review__input--over' : undefined}
+                      status={over || rejected ? 'error' : undefined}
                       disabled={!editable}
                       placeholder={generating && !text ? '生成中…' : undefined}
                       onChange={(event) => {
+                        dismissFieldError('headline', index);
                         const headlines = [...(draft.headlines.length ? draft.headlines : previewHeadlines)];
                         headlines[index] = event.target.value;
                         setDraft({ ...draft, headlines });
                       }}
                     />
-                    {isOverLimit(text, HEADLINE_MAX) ? (
+                    {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
+                    {over ? (
                       <div className="ad-review__field-over-tip">标题最多 {HEADLINE_MAX} 字，请改短</div>
                     ) : null}
                     {zhHint(draft.translations, 'headlines', index) ? (
@@ -1245,15 +1365,19 @@ export default function AdJobReviewPage() {
                         danger
                         disabled={!editable}
                         icon={<DeleteOutlined />}
-                        onClick={() => setDraft({
-                          ...draft,
-                          headlines: draft.headlines.filter((_, i) => i !== index),
-                        })}
+                        onClick={() => {
+                          removeFieldErrorAt('headline', index);
+                          setDraft({
+                            ...draft,
+                            headlines: draft.headlines.filter((_, i) => i !== index),
+                          });
+                        }}
                       />
                     </Space>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {editable && draft.headlines.length < 15 ? (
                 <Button type="dashed" block onClick={() => setDraft({ ...draft, headlines: [...draft.headlines, ''] })}>
                   + 添加标题
@@ -1262,24 +1386,29 @@ export default function AdJobReviewPage() {
             </Card>
 
             <Card size="small" className="ad-review__card" title={`广告描述（${draft.descriptions.length || previewDescriptions.length}/4）`}>
-              {previewDescriptions.map((text, index) => (
-                <div className={`ad-review__row${isOverLimit(text, DESC_MAX) ? ' ad-review__row--over' : ''}`} key={`d-${index}`}>
+              {previewDescriptions.map((text, index) => {
+                const rejected = fieldErrorAt('description', index);
+                const over = isOverLimit(text, DESC_MAX);
+                return (
+                <div id={`ad-field-description-${index}`} className={`ad-review__row${over || rejected ? ' ad-review__row--over' : ''}`} key={`d-${index}`}>
                   <div className="ad-review__row-index">{index + 1}</div>
                   <div className="ad-review__row-main">
                     <Input.TextArea
                       value={text}
-                      className={isOverLimit(text, DESC_MAX) ? 'ad-review__input--over' : undefined}
+                      className={over || rejected ? 'ad-review__input--over' : undefined}
                       autoSize={{ minRows: 1, maxRows: 3 }}
-                      status={isOverLimit(text, DESC_MAX) ? 'error' : undefined}
+                      status={over || rejected ? 'error' : undefined}
                       disabled={!editable}
                       placeholder={generating && !text ? '生成中…' : undefined}
                       onChange={(event) => {
+                        dismissFieldError('description', index);
                         const descriptions = [...(draft.descriptions.length ? draft.descriptions : previewDescriptions)];
                         descriptions[index] = event.target.value;
                         setDraft({ ...draft, descriptions });
                       }}
                     />
-                    {isOverLimit(text, DESC_MAX) ? (
+                    {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
+                    {over ? (
                       <div className="ad-review__field-over-tip">描述最多 {DESC_MAX} 字，请改短</div>
                     ) : null}
                     {zhHint(draft.translations, 'descriptions', index) ? (
@@ -1307,15 +1436,19 @@ export default function AdJobReviewPage() {
                         danger
                         disabled={!editable}
                         icon={<DeleteOutlined />}
-                        onClick={() => setDraft({
-                          ...draft,
-                          descriptions: draft.descriptions.filter((_, i) => i !== index),
-                        })}
+                        onClick={() => {
+                          removeFieldErrorAt('description', index);
+                          setDraft({
+                            ...draft,
+                            descriptions: draft.descriptions.filter((_, i) => i !== index),
+                          });
+                        }}
                       />
                     </Space>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {editable && draft.descriptions.length < 4 ? (
                 <Button type="dashed" block onClick={() => setDraft({ ...draft, descriptions: [...draft.descriptions, ''] })}>
                   添加描述
@@ -1340,12 +1473,16 @@ export default function AdJobReviewPage() {
               )}
             >
               <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                {draft.keywords.map((keyword, index) => (
-                  <div key={`k-${index}`}>
+                {draft.keywords.map((keyword, index) => {
+                  const rejected = fieldErrorAt('keyword', index);
+                  return (
+                  <div id={`ad-field-keyword-${index}`} className={rejected ? 'ad-review__row ad-review__row--over' : undefined} key={`k-${index}`}>
                     <Space.Compact style={{ width: '100%' }}>
                       <Input
                         value={keyword.text}
+                        status={rejected ? 'error' : undefined}
                         onChange={(event) => {
+                          dismissFieldError('keyword', index);
                           const keywords = [...draft.keywords];
                           keywords[index] = { ...keyword, text: event.target.value };
                           setDraft({ ...draft, keywords });
@@ -1363,17 +1500,22 @@ export default function AdJobReviewPage() {
                       />
                       <Button
                         icon={<DeleteOutlined />}
-                        onClick={() => setDraft({
-                          ...draft,
-                          keywords: draft.keywords.filter((_, i) => i !== index),
-                        })}
+                        onClick={() => {
+                          removeFieldErrorAt('keyword', index);
+                          setDraft({
+                            ...draft,
+                            keywords: draft.keywords.filter((_, i) => i !== index),
+                          });
+                        }}
                       />
                     </Space.Compact>
                     {zhHint(draft.translations, 'keywords', index) ? (
                       <div className="ad-review__zh">{zhHint(draft.translations, 'keywords', index)}</div>
                     ) : null}
+                    {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
                   </div>
-                ))}
+                  );
+                })}
                 <Button
                   type="dashed"
                   block
@@ -1394,23 +1536,29 @@ export default function AdJobReviewPage() {
 
             <Card size="small" className="ad-review__card" title={`否定关键词（${draft.negativeKeywords.length} 条）`}>
               <div className="ad-review__negatives">
-                {draft.negativeKeywords.map((keyword, index) => (
-                  <Tag
-                    key={`n-${index}`}
-                    className="ad-review__negative-tag"
-                    closable
-                    color="orange"
-                    onClose={(event) => {
-                      event.preventDefault();
-                      setDraft({
-                        ...draft,
-                        negativeKeywords: draft.negativeKeywords.filter((_, i) => i !== index),
-                      });
-                    }}
-                  >
-                    -{keyword.text}
-                  </Tag>
-                ))}
+                {draft.negativeKeywords.map((keyword, index) => {
+                  const rejected = fieldErrorAt('negativeKeyword', index);
+                  return (
+                  <span id={`ad-field-negativeKeyword-${index}`} key={`n-${index}`}>
+                    <Tag
+                      className="ad-review__negative-tag"
+                      closable
+                      color={rejected ? 'error' : 'orange'}
+                      onClose={(event) => {
+                        event.preventDefault();
+                        removeFieldErrorAt('negativeKeyword', index);
+                        setDraft({
+                          ...draft,
+                          negativeKeywords: draft.negativeKeywords.filter((_, i) => i !== index),
+                        });
+                      }}
+                    >
+                      -{keyword.text}
+                    </Tag>
+                    {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
+                  </span>
+                  );
+                })}
               </div>
               <Space.Compact style={{ width: '100%', marginTop: 12 }}>
                 <Input
@@ -1471,16 +1619,20 @@ export default function AdJobReviewPage() {
                 style={{ marginBottom: 12 }}
                 message="只使用抓到的真实页面与官网，不会编造路径。生成后自动探测；失败会显示原因，也可人工标记可达。提交时若仍有未验证项会二次确认。"
               />
-              {draft.sitelinks.map((link, index) => (
+              {draft.sitelinks.map((link, index) => {
+                const rejected = fieldErrorAt('sitelink', index);
+                return (
                 <Card
+                  id={`ad-field-sitelink-${index}`}
                   key={`sl-${index}`}
                   size="small"
                   type="inner"
-                  className={`ad-review__sitelink${sitelinkOver(link) ? ' ad-review__sitelink--over' : ''}${!sitelinkReachable(link) ? ' ad-review__sitelink--unverified' : ''}`}
+                  className={`ad-review__sitelink${sitelinkOver(link) || rejected ? ' ad-review__sitelink--over' : ''}${!sitelinkReachable(link) ? ' ad-review__sitelink--unverified' : ''}`}
                   title={(
                     <Space size={8} wrap>
                       <span>{`站内链接 ${index + 1}${index === 0 ? '（优先官网）' : ''}`}</span>
                       {sitelinkOver(link) ? <Tag color="error">文案超限</Tag> : null}
+                      {rejected ? <Tag color="error">未通过审核</Tag> : null}
                     </Space>
                   )}
                   extra={(
@@ -1533,14 +1685,18 @@ export default function AdJobReviewPage() {
                         size="small"
                         danger
                         icon={<DeleteOutlined />}
-                        onClick={() => setDraft({
-                          ...draft,
-                          sitelinks: draft.sitelinks.filter((_, i) => i !== index),
-                        })}
+                        onClick={() => {
+                          removeFieldErrorAt('sitelink', index);
+                          setDraft({
+                            ...draft,
+                            sitelinks: draft.sitelinks.filter((_, i) => i !== index),
+                          });
+                        }}
                       />
                     </Space>
                   )}
                 >
+                  {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
                   {sitelinkOver(link) ? (
                     <div className="ad-review__field-over-tip">链接文字 ≤{SITELINK_TEXT_MAX}，两条描述各 ≤{SITELINK_DESC_MAX}，请改短</div>
                   ) : null}
@@ -1556,8 +1712,9 @@ export default function AdJobReviewPage() {
                         className={isOverLimit(link.linkText, SITELINK_TEXT_MAX) ? 'ad-review__input--over' : undefined}
                         placeholder="链接文字"
                         value={link.linkText}
-                        status={isOverLimit(link.linkText, SITELINK_TEXT_MAX) ? 'error' : undefined}
+                        status={isOverLimit(link.linkText, SITELINK_TEXT_MAX) || rejected ? 'error' : undefined}
                         onChange={(event) => {
+                          dismissFieldError('sitelink', index);
                           const sitelinks = [...draft.sitelinks];
                           sitelinks[index] = { ...link, linkText: event.target.value };
                           setDraft({ ...draft, sitelinks });
@@ -1575,6 +1732,7 @@ export default function AdJobReviewPage() {
                         value={link.description1}
                         status={isOverLimit(link.description1, SITELINK_DESC_MAX) ? 'error' : undefined}
                         onChange={(event) => {
+                          dismissFieldError('sitelink', index);
                           const sitelinks = [...draft.sitelinks];
                           sitelinks[index] = { ...link, description1: event.target.value };
                           setDraft({ ...draft, sitelinks });
@@ -1589,6 +1747,7 @@ export default function AdJobReviewPage() {
                         value={link.description2}
                         status={isOverLimit(link.description2, SITELINK_DESC_MAX) ? 'error' : undefined}
                         onChange={(event) => {
+                          dismissFieldError('sitelink', index);
                           const sitelinks = [...draft.sitelinks];
                           sitelinks[index] = { ...link, description2: event.target.value };
                           setDraft({ ...draft, sitelinks });
@@ -1616,7 +1775,8 @@ export default function AdJobReviewPage() {
                     </Col>
                   </Row>
                 </Card>
-              ))}
+                );
+              })}
               {draft.sitelinks.length < 8 ? (
                 <Button
                   type="dashed"
@@ -1657,6 +1817,11 @@ export default function AdJobReviewPage() {
                 </Button>
               )}
             >
+              {fieldErrors.filter((item) => item.kind === 'image').map((item) => (
+                <div id={`ad-field-image-${item.index}`} key={`image-err-${item.index}`} className="ad-review__field-over-tip" style={{ marginBottom: 8 }}>
+                  {fieldPlace(item)}：{item.message}
+                </div>
+              ))}
               <div className="ad-review__hint" style={{ marginBottom: 8 }}>
                 系统从商家官网、社媒与（若已配置）Google 按域名搜图拉取候选；可选。失败时可拖入图片或粘贴 URL。Google Ads 要求最低 300×300。
               </div>
@@ -1735,6 +1900,11 @@ export default function AdJobReviewPage() {
                 </Button>
               )}
             >
+              {fieldErrors.filter((item) => item.kind === 'logo').map((item) => (
+                <div id={`ad-field-logo-${item.index}`} key={`logo-err-${item.index}`} className="ad-review__field-over-tip" style={{ marginBottom: 8 }}>
+                  {fieldPlace(item)}：{item.message}
+                </div>
+              ))}
               <div className="ad-review__hint" style={{ marginBottom: 8 }}>
                 商标建议接近正方形。可选；不选也可提交。已选 {selectedLogoUrls.length}/5。
               </div>
@@ -1799,15 +1969,19 @@ export default function AdJobReviewPage() {
               <div className="ad-review__hint" style={{ marginBottom: 8 }}>
                 可写折扣、免运费、优惠等促销语；具体百分比优惠码更建议放下方促销栏。
               </div>
-              {draft.callouts.map((text, index) => (
-                <div className={`ad-review__row${isOverLimit(text, CALLOUT_MAX) ? ' ad-review__row--over' : ''}`} key={`c-${index}`}>
+              {draft.callouts.map((text, index) => {
+                const rejected = fieldErrorAt('callout', index);
+                const over = isOverLimit(text, CALLOUT_MAX);
+                return (
+                <div id={`ad-field-callout-${index}`} className={`ad-review__row${over || rejected ? ' ad-review__row--over' : ''}`} key={`c-${index}`}>
                   <div className="ad-review__row-index">{index + 1}</div>
                   <div className="ad-review__row-main">
                     <Input
                       value={text}
-                      className={isOverLimit(text, CALLOUT_MAX) ? 'ad-review__input--over' : undefined}
-                      status={isOverLimit(text, CALLOUT_MAX) ? 'error' : undefined}
+                      className={over || rejected ? 'ad-review__input--over' : undefined}
+                      status={over || rejected ? 'error' : undefined}
                       onChange={(event) => {
+                        dismissFieldError('callout', index);
                         const callouts = [...draft.callouts];
                         callouts[index] = event.target.value;
                         setDraft({ ...draft, callouts });
@@ -1816,7 +1990,8 @@ export default function AdJobReviewPage() {
                     {zhHint(draft.translations, 'callouts', index) ? (
                       <div className="ad-review__zh">{zhHint(draft.translations, 'callouts', index)}</div>
                     ) : null}
-                    {isOverLimit(text, CALLOUT_MAX) ? (
+                    {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
+                    {over ? (
                       <div className="ad-review__field-over-tip">宣传信息最多 {CALLOUT_MAX} 字，请改短</div>
                     ) : null}
                   </div>
@@ -1840,15 +2015,19 @@ export default function AdJobReviewPage() {
                         danger
                         disabled={!editable}
                         icon={<DeleteOutlined />}
-                        onClick={() => setDraft({
-                          ...draft,
-                          callouts: draft.callouts.filter((_, i) => i !== index),
-                        })}
+                        onClick={() => {
+                          removeFieldErrorAt('callout', index);
+                          setDraft({
+                            ...draft,
+                            callouts: draft.callouts.filter((_, i) => i !== index),
+                          });
+                        }}
                       />
                     </Space>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {draft.callouts.length < 20 ? (
                 <Button type="dashed" block onClick={() => setDraft({ ...draft, callouts: [...draft.callouts, ''] })}>
                   + 添加宣传信息（最多 20）
@@ -1879,14 +2058,21 @@ export default function AdJobReviewPage() {
             >
               {draft.promotionAsset?.enabled ? (
                 <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                  {fieldErrorAt('promotion') ? (
+                    <div id="ad-field-promotion-0" className="ad-review__field-over-tip">{fieldErrorAt('promotion')}</div>
+                  ) : null}
                   <Input
                     placeholder="商品/对象（≤20）"
+                    status={fieldErrorAt('promotion') ? 'error' : undefined}
                     maxLength={20}
                     value={draft.promotionAsset.promotionTarget}
-                    onChange={(event) => setDraft({
-                      ...draft,
-                      promotionAsset: { ...draft.promotionAsset!, promotionTarget: event.target.value },
-                    })}
+                    onChange={(event) => {
+                      dismissFieldError('promotion');
+                      setDraft({
+                        ...draft,
+                        promotionAsset: { ...draft.promotionAsset!, promotionTarget: event.target.value },
+                      });
+                    }}
                     suffix={`${draft.promotionAsset.promotionTarget.length}/20`}
                   />
                   <Space wrap>
@@ -1991,13 +2177,15 @@ export default function AdJobReviewPage() {
               <Space direction="vertical" style={{ width: '100%' }} size={8}>
                 {draft.structuredSnippets.map((snippet, index) => {
                   const overValues = snippet.values.filter((value) => isOverLimit(value, SNIPPET_VALUE_MAX));
+                  const rejected = fieldErrorAt('structuredSnippet', index);
                   return (
                   <Card
+                    id={`ad-field-structuredSnippet-${index}`}
                     key={`s-${index}`}
                     size="small"
                     type="inner"
-                    className={overValues.length ? 'ad-review__snippet--over' : undefined}
-                    title={overValues.length ? <Tag color="error">有值超限</Tag> : undefined}
+                    className={overValues.length || rejected ? 'ad-review__snippet--over' : undefined}
+                    title={overValues.length || rejected ? <Tag color="error">{rejected ? '未通过审核' : '有值超限'}</Tag> : undefined}
                     extra={(
                       <Button
                         type="text"
@@ -2007,6 +2195,7 @@ export default function AdJobReviewPage() {
                         icon={<DeleteOutlined />}
                         aria-label="删除结构化摘要"
                         onClick={() => {
+                          removeFieldErrorAt('structuredSnippet', index);
                           const structuredSnippets = draft.structuredSnippets.filter((_, i) => i !== index);
                           const translations = draft.translations
                             ? {
@@ -2020,12 +2209,15 @@ export default function AdJobReviewPage() {
                       />
                     )}
                   >
+                    {rejected ? <div className="ad-review__field-over-tip" style={{ marginBottom: 8 }}>{rejected}</div> : null}
                     <Select
                       style={{ width: '100%', marginBottom: 8 }}
                       value={snippet.header}
                       disabled={!editable}
+                      status={rejected ? 'error' : undefined}
                       options={SNIPPET_HEADERS.map((header) => ({ value: header, label: header }))}
                       onChange={(header) => {
+                        dismissFieldError('structuredSnippet', index);
                         const structuredSnippets = [...draft.structuredSnippets];
                         structuredSnippets[index] = { ...structuredSnippets[index], header };
                         setDraft({ ...draft, structuredSnippets });
@@ -2039,6 +2231,7 @@ export default function AdJobReviewPage() {
                       placeholder="逗号或换行分隔，至少 3 个值；每个值 ≤20 字"
                       value={snippet.values.join(', ')}
                       onChange={(event) => {
+                        dismissFieldError('structuredSnippet', index);
                         const values = event.target.value
                           .split(/[,\n]/)
                           .map((item) => item.trim())
@@ -2175,15 +2368,21 @@ export default function AdJobReviewPage() {
                     style={{ marginTop: 12 }}
                   >
                     <Input
+                      id="ad-field-campaign-0"
                       value={campaignName}
                       maxLength={120}
+                      status={fieldErrorAt('campaign') ? 'error' : undefined}
                       placeholder="序号-联盟序号-商家-国家-日期-MID"
                       onChange={(event) => {
+                        dismissFieldError('campaign');
                         setCampaignName(event.target.value);
                         setCampaignNameDirty(true);
                       }}
                       suffix={<span className="ad-review__count">{campaignName.length}/120</span>}
                     />
+                    {fieldErrorAt('campaign') ? (
+                      <div className="ad-review__field-over-tip">{fieldErrorAt('campaign')}</div>
+                    ) : null}
                     <div className="ad-review__hint">
                       可直接改任意段；国家段需含 {job.targetCountry}。留空则发布时用建议名。
                       {job.affiliateAlias ? ` 联盟序号：${job.affiliateAlias}` : ''}
@@ -2194,11 +2393,16 @@ export default function AdJobReviewPage() {
 
               <Card size="small" className="ad-review__card" title="广告设置">
                 <Form layout="vertical">
-                  <Form.Item label="每日预算 (USD)">
+                  <Form.Item label="每日预算 (USD)" validateStatus={fieldErrorAt('budget') ? 'error' : undefined} help={fieldErrorAt('budget') || undefined}>
                     <Input
                       prefix="$"
+                      id="ad-field-budget-0"
                       value={draft.dailyBudgetUsd}
-                      onChange={(event) => setDraft({ ...draft, dailyBudgetUsd: event.target.value })}
+                      status={fieldErrorAt('budget') ? 'error' : undefined}
+                      onChange={(event) => {
+                        dismissFieldError('budget');
+                        setDraft({ ...draft, dailyBudgetUsd: event.target.value });
+                      }}
                     />
                   </Form.Item>
                   <Form.Item label="出价策略">
@@ -2225,12 +2429,19 @@ export default function AdJobReviewPage() {
                       />
                     </Form.Item>
                   ) : null}
-                  <Form.Item label="广告语言">
+                  <Form.Item label="广告语言" validateStatus={fieldErrorAt('language') || fieldErrorAt('geo') ? 'error' : undefined}>
                     <Select
+                      id="ad-field-language-0"
                       value={draft.languageCode || undefined}
+                      status={fieldErrorAt('language') ? 'error' : undefined}
                       options={AD_LANGUAGE_OPTIONS}
-                      onChange={(languageCode) => setDraft({ ...draft, languageCode })}
+                      onChange={(languageCode) => {
+                        dismissFieldError('language');
+                        setDraft({ ...draft, languageCode });
+                      }}
                     />
+                    {fieldErrorAt('language') ? <div className="ad-review__field-over-tip">{fieldErrorAt('language')}</div> : null}
+                    {fieldErrorAt('geo') ? <div id="ad-field-geo-0" className="ad-review__field-over-tip">{fieldErrorAt('geo')}</div> : null}
                     <div className="ad-review__hint">Google Ads 系列语言定向，决定向哪些语言用户展示。</div>
                   </Form.Item>
                 </Form>
@@ -2249,13 +2460,20 @@ export default function AdJobReviewPage() {
                     extra="对应 Google Ads「商家名称」资产。可留空提交；有值时最长 25 字，宜与网址或认证广告客户名一致。"
                   >
                     <Input
+                      id="ad-field-businessName-0"
                       value={draft.businessName ?? ''}
-                      className={isOverLimit(draft.businessName ?? '', BUSINESS_NAME_MAX) ? 'ad-review__input--over' : undefined}
-                      status={isOverLimit(draft.businessName ?? '', BUSINESS_NAME_MAX) ? 'error' : undefined}
+                      className={isOverLimit(draft.businessName ?? '', BUSINESS_NAME_MAX) || fieldErrorAt('businessName') ? 'ad-review__input--over' : undefined}
+                      status={isOverLimit(draft.businessName ?? '', BUSINESS_NAME_MAX) || fieldErrorAt('businessName') ? 'error' : undefined}
                       suffix={charCount(draft.businessName ?? '', BUSINESS_NAME_MAX)}
                       placeholder="可留空；留空则由 Google 按网址使用占位名称"
-                      onChange={(event) => setDraft({ ...draft, businessName: event.target.value })}
+                      onChange={(event) => {
+                        dismissFieldError('businessName');
+                        setDraft({ ...draft, businessName: event.target.value });
+                      }}
                     />
+                    {fieldErrorAt('businessName') ? (
+                      <div className="ad-review__field-over-tip">{fieldErrorAt('businessName')}</div>
+                    ) : null}
                     {isOverLimit(draft.businessName ?? '', BUSINESS_NAME_MAX) ? (
                       <div className="ad-review__field-over-tip">商家名称最多 {BUSINESS_NAME_MAX} 字</div>
                     ) : null}

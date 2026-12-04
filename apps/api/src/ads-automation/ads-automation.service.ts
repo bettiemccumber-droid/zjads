@@ -54,6 +54,13 @@ import {
   readCreatedResources,
 } from './google-ads.client';
 import {
+  operationsFrom,
+  packSubmitError,
+  parsedErrorsFrom,
+  resolveSubmitFieldErrors,
+  unpackSubmitError,
+} from './submit-field-error';
+import {
   domainFromUrl,
   fetchDomainOrganicKeywords,
   semrushConfigured,
@@ -1479,8 +1486,11 @@ export class AdsAutomationService implements OnModuleInit {
       job = await this.openEditableDraft(job);
     }
     const naming = await this.suggestCampaignName(ownerUserId, job);
+    const storedError = unpackSubmitError(job.errorMessage);
     return {
       ...job,
+      errorMessage: storedError.summary || null,
+      fieldErrors: storedError.fieldErrors,
       campaign: job.campaign ? this.campaignJson(job.campaign) : null,
       nextSequence: naming.sequence,
       suggestedCampaignName: naming.name,
@@ -1505,7 +1515,7 @@ export class AdsAutomationService implements OnModuleInit {
       progress: job.progress,
       progressMessage: job.progressMessage,
       campaignName: job.campaignName,
-      errorMessage: job.errorMessage,
+      errorMessage: unpackSubmitError(job.errorMessage).summary || null,
       campaign: job.campaign ? this.campaignJson(job.campaign) : null,
     }));
   }
@@ -2965,10 +2975,19 @@ export class AdsAutomationService implements OnModuleInit {
         }
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : '提交 Google Ads 失败';
+      const fallback = error instanceof Error ? error.message : '提交 Google Ads 失败';
+      const located = draft
+        ? resolveSubmitFieldErrors({
+            draft,
+            operations: operationsFrom(error),
+            parsed: parsedErrorsFrom(error),
+            fallback,
+          })
+        : { summary: fallback, fieldErrors: [] };
+      const stored = packSubmitError(located.summary, located.fieldErrors);
       await this.prisma.adsOutbox.update({
         where: { id: outbox.id },
-        data: { status: 'FAILED', errorMessage: message },
+        data: { status: 'FAILED', errorMessage: stored },
       });
       await this.prisma.adAutomationCampaign.update({
         where: { id: campaign.id },
@@ -2980,10 +2999,10 @@ export class AdsAutomationService implements OnModuleInit {
           status: 'READY_FOR_REVIEW',
           progress: 80,
           progressMessage: '提交 Google Ads 失败',
-          errorMessage: message,
+          errorMessage: stored,
         },
       });
-      throw new BadRequestException(message);
+      throw new BadRequestException(located.summary);
     }
   }
 

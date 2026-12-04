@@ -189,6 +189,7 @@
   background: #fff1f0;
   border: 2px solid #ff4d4f;
   box-shadow: 0 0 0 3px rgba(255, 77, 79, 0.12);
+  scroll-margin: 96px;
 }
 
 .ad-review__field-over-tip {
@@ -293,6 +294,7 @@ textarea.ad-review__input--over.ant-input {
   border: 2px solid #ff4d4f !important;
   background: #fff1f0 !important;
   box-shadow: 0 0 0 3px rgba(255, 77, 79, 0.12) !important;
+  scroll-margin: 96px;
 }
 
 .ad-review__sitelink--over .ant-card-head {
@@ -319,6 +321,7 @@ textarea.ad-review__input--over.ant-input {
 .ad-review__snippet--over {
   border: 2px solid #ff4d4f !important;
   background: #fff1f0 !important;
+  scroll-margin: 96px;
 }
 
 .ad-review__sitelink .ant-card-head {

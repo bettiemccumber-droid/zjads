@@ -107,6 +107,83 @@ export function googleAdsErrorMessage(data: unknown, fallback: string): string {
   return fallback;
 }
 
+/** Google Ads 单条失败：操作下标、字段路径，以及策略详情里的违规原文。 */
+export interface GoogleAdsParsedError {
+  message: string;
+  operationIndex: number | null;
+  path: Array<{ name: string; index?: number }>;
+  errorCode: string;
+  violatingText: string;
+  policyName: string;
+  policyDescription: string;
+}
+
+/**
+ * 带上原始响应和本次请求体，便于把 mutate_operations[n] 对回具体文案。
+ */
+export class GoogleAdsRequestError extends Error {
+  readonly responseData: unknown;
+
+  readonly requestBody: unknown;
+
+  constructor(message: string, responseData: unknown, requestBody: unknown = null) {
+    super(message);
+    this.name = 'GoogleAdsRequestError';
+    this.responseData = responseData;
+    this.requestBody = requestBody;
+  }
+}
+
+/**
+ * 从 Google Ads 错误体拆出每一条失败，保留操作下标和策略违规原文。
+ */
+export function googleAdsParsedErrors(data: unknown): GoogleAdsParsedError[] {
+  const details = asRecord(asRecord(data).error).details;
+  if (!Array.isArray(details)) return [];
+  const parsed: GoogleAdsParsedError[] = [];
+  for (const detail of details) {
+    const errors = asRecord(detail).errors;
+    if (!Array.isArray(errors)) continue;
+    for (const item of errors) {
+      const row = asRecord(item);
+      const message = typeof row.message === 'string' ? row.message.trim() : '';
+      const location = asRecord(row.location);
+      const path = Array.isArray(location.fieldPathElements)
+        ? location.fieldPathElements.flatMap((part) => {
+            const field = asRecord(part);
+            const name = typeof field.fieldName === 'string' ? field.fieldName : '';
+            if (!name) return [];
+            const index = field.index;
+            return [typeof index === 'number' ? { name, index } : { name }];
+          })
+        : [];
+      const operation = path.find((part) => part.name === 'mutate_operations' || part.name === 'mutateOperations');
+      const code = asRecord(row.errorCode);
+      const errorCode = Object.entries(code)
+        .filter(([, value]) => value != null && value !== '')
+        .map(([key, value]) => `${key}:${String(value)}`)
+        .join(',');
+      const policy = asRecord(asRecord(row.details).policyViolationDetails);
+      const key = asRecord(policy.key);
+      const trigger = asRecord(row.trigger);
+      const violatingText = firstText(key.violatingText, trigger.stringValue);
+      const policyName = typeof key.policyName === 'string' ? key.policyName.trim() : '';
+      const policyDescription = firstText(policy.externalPolicyDescription, policy.externalPolicyName);
+      if (!message && operation?.index == null && !errorCode) continue;
+      parsed.push({
+        message,
+        operationIndex: typeof operation?.index === 'number' ? operation.index : null,
+        path,
+        errorCode,
+        violatingText,
+        policyName,
+        policyDescription,
+      });
+    }
+  }
+  return parsed;
+}
+
 /**
  * 原子创建成功后，取出真实的系列和预算资源名。临时负数编号不算。
  */
@@ -257,11 +334,16 @@ export class GoogleAdsClient {
         validateStatus: () => true,
       });
       if (response.status >= 200 && response.status < 300) return response.data;
-      throw new Error(googleAdsErrorMessage(response.data, `Google Ads HTTP ${response.status}`));
+      throw new GoogleAdsRequestError(
+        googleAdsErrorMessage(response.data, `Google Ads HTTP ${response.status}`),
+        response.data,
+      );
     } catch (error) {
+      if (error instanceof GoogleAdsRequestError) throw error;
       if (error instanceof Error && !axios.isAxiosError(error)) throw error;
-      const message = axios.isAxiosError(error) ? googleAdsErrorMessage(error.response?.data, error.message) : 'Google Ads 请求失败';
-      throw new Error(message);
+      const data = axios.isAxiosError(error) ? error.response?.data : undefined;
+      const message = axios.isAxiosError(error) ? googleAdsErrorMessage(data, error.message) : 'Google Ads 请求失败';
+      throw new GoogleAdsRequestError(message, data);
     }
   }
 
@@ -298,11 +380,17 @@ export class GoogleAdsClient {
         validateStatus: () => true,
       });
       if (response.status >= 200 && response.status < 300) return response.data;
-      throw new Error(googleAdsErrorMessage(response.data, `Google Ads HTTP ${response.status}`));
+      throw new GoogleAdsRequestError(
+        googleAdsErrorMessage(response.data, `Google Ads HTTP ${response.status}`),
+        response.data,
+        body,
+      );
     } catch (error) {
+      if (error instanceof GoogleAdsRequestError) throw error;
       if (error instanceof Error && !axios.isAxiosError(error)) throw error;
-      const message = axios.isAxiosError(error) ? googleAdsErrorMessage(error.response?.data, error.message) : 'Google Ads 请求失败';
-      throw new Error(message);
+      const data = axios.isAxiosError(error) ? error.response?.data : undefined;
+      const message = axios.isAxiosError(error) ? googleAdsErrorMessage(data, error.message) : 'Google Ads 请求失败';
+      throw new GoogleAdsRequestError(message, data, body);
     }
   }
 
@@ -351,4 +439,12 @@ function isRealResource(value: string): boolean {
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return value as Record<string, unknown>;
+}
+
+/** 取第一个非空字符串。 */
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
 }

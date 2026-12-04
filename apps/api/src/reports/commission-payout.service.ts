@@ -641,8 +641,9 @@ export class CommissionPayoutService {
   }
 
   /**
-   * V2 系（PM/UI 等）Payment Summary → 打款列表。
-   * 可提现字段 API 未暴露，置 null。
+   * V2 系（PM/UI/LH/FS/CG/BSH）Payment Summary → 打款列表。
+   * 可提现：Payment Summary 无 Available 卡；用「本地已核准佣金 − 已付合计」对齐后台
+   * Available to Withdraw（PM/FS/CG 已与后台金额一致）。
    */
   private async buildNetworkV2SummaryAccountLatest(
     code: CommissionPayoutPlatform,
@@ -655,7 +656,6 @@ export class CommissionPayoutService {
     },
   ): Promise<CommissionPayoutAccountBlock> {
     const today = new Date().toISOString().slice(0, 10);
-    const label = PLATFORM_NAMES[code];
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
       const token = cred.apiToken?.trim();
@@ -678,18 +678,21 @@ export class CommissionPayoutService {
       const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
       const { payments, paymentInProgressUsd, paidTotalUsd } =
         splitNetworkV2SummaryForPayout(rows);
+      const availableToWithdrawUsd = await this.resolveApprovedMinusPaidAvailable(
+        account.id,
+        paidTotalUsd,
+      );
 
       return {
         channelAccountId: account.id,
         displayName: account.displayName,
         affiliateAlias: account.affiliateAlias,
-        availableToWithdrawUsd: null,
+        availableToWithdrawUsd,
         paymentInProgressUsd,
         paidInMonthUsd: paidTotalUsd,
         paidInWindowUsd: paidTotalUsd,
         payments,
         orderSide: emptyOrderSide(),
-        note: `${label} Payment Summary 无 Available 字段，可提现暂不展示。`,
       };
     } catch (err) {
       return {
@@ -705,6 +708,24 @@ export class CommissionPayoutService {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * 可提现近似：本地 normalizedStatus=approved 佣金合计 − 已付打款合计。
+   * 仅用于写入 available 字段，不改动 payments / 在途 / 已付列表。
+   */
+  private async resolveApprovedMinusPaidAvailable(
+    channelAccountId: number,
+    paidTotalUsd: number,
+  ): Promise<number> {
+    const agg = await this.prisma.affiliateOrder.aggregate({
+      where: { channelAccountId, normalizedStatus: 'approved' },
+      _sum: { commission: true },
+    });
+    const approved = Number(agg._sum.commission ?? 0);
+    const paid = Number.isFinite(paidTotalUsd) ? paidTotalUsd : 0;
+    if (!Number.isFinite(approved)) return 0;
+    return roundMoney(Math.max(0, approved - paid));
   }
 
   private fetchV2PaymentSummary(

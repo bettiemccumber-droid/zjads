@@ -347,6 +347,55 @@ export function pickLinkbuxReceivableHalves(
 }
 
 /**
+ * 可提现：Payment Details 中已核准、尚未进入提现批次的金额
+ *（paid_date 为空且无 payment_id；有 payment_id 无 paid_date 为在途）。
+ * @see https://www.linkbux.com/publisher/tools/api/payment_details_api/
+ */
+export function sumLinkbuxAvailableToWithdraw(rows: LinkbuxMerchantCommissionRow[]): number {
+  let sum = 0;
+  for (const row of rows) {
+    const comm = parseMoney(row.sale_comm);
+    if (comm <= 0 || isPaid(row) || hasPendingPaymentId(row)) continue;
+    sum += comm;
+  }
+  return Math.round(sum * 100) / 100;
+}
+
+/**
+ * 按 validation 窗口分片拉取 Payment Details，汇总当前可提现。
+ * 单次跨度 ≤62 天（官方 1006）。
+ */
+export async function fetchLinkbuxAvailableToWithdraw(
+  token: string,
+  asOfYmd = new Date().toISOString().slice(0, 10),
+  lookbackDays = 400,
+): Promise<number> {
+  const end = new Date(`${asOfYmd}T00:00:00.000Z`);
+  const begin = new Date(end);
+  begin.setUTCDate(begin.getUTCDate() - Math.max(1, lookbackDays));
+  const beginYmd = begin.toISOString().slice(0, 10);
+
+  const all: LinkbuxMerchantCommissionRow[] = [];
+  let cursor = new Date(`${beginYmd}T00:00:00.000Z`);
+  const endDate = new Date(`${asOfYmd}T00:00:00.000Z`);
+  while (cursor <= endDate) {
+    const chunkEnd = new Date(cursor);
+    chunkEnd.setUTCDate(chunkEnd.getUTCDate() + 61);
+    if (chunkEnd > endDate) chunkEnd.setTime(endDate.getTime());
+    const rows = await fetchLinkbuxMerchantCommissions(
+      token,
+      cursor.toISOString().slice(0, 10),
+      chunkEnd.toISOString().slice(0, 10),
+    );
+    all.push(...rows);
+    cursor = new Date(chunkEnd);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  return sumLinkbuxAvailableToWithdraw(dedupeLinkbuxMerchantCommissionRows(all));
+}
+
+/**
  * 按 payment_id 汇总未付明细（整笔 Pending 批次金额，与后台 Payment 列表对齐）
  */
 export function aggregateLinkbuxReceivableUnpaidByPaymentId(

@@ -4,6 +4,7 @@ import axios from 'axios';
 import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
 import {
   dedupeLinkbuxMerchantCommissionRows,
+  fetchLinkbuxAvailableToWithdraw,
   fetchLinkbuxMerchantCommissions,
   fetchLinkbuxMerchantCommissionsByPaidDate,
   fetchLinkbuxMerchantCommissionsByPaymentId,
@@ -1027,14 +1028,27 @@ export class CommissionPayoutService {
         ),
       );
 
+      /**
+       * 可提现：优先后台 get_payment 三卡；否则 Payment Details 中
+       * paid_date 为空且无 payment_id 的 sale_comm 合计（官方可提现口径）。
+       */
+      let availableToWithdrawUsd =
+        cards.availableToWithdrawUsd != null
+          ? roundMoney(cards.availableToWithdrawUsd)
+          : null;
+      if (availableToWithdrawUsd == null) {
+        try {
+          availableToWithdrawUsd = await fetchLinkbuxAvailableToWithdraw(token, today);
+        } catch {
+          /* 可提现失败不影响打款列表 */
+        }
+      }
+
       return {
         channelAccountId: account.id,
         displayName: account.displayName,
         affiliateAlias: account.affiliateAlias,
-        availableToWithdrawUsd:
-          cards.availableToWithdrawUsd != null
-            ? roundMoney(cards.availableToWithdrawUsd)
-            : null,
+        availableToWithdrawUsd,
         paymentInProgressUsd,
         paidInMonthUsd: paidTotal,
         paidInWindowUsd:

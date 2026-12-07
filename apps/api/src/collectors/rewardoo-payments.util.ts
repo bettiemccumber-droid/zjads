@@ -1,4 +1,5 @@
 import {
+  buildRwDateChunks,
   fetchRewardooCommissionSummaryPages,
   postRewardooApi,
 } from './rewardoo-api.util';
@@ -234,7 +235,7 @@ export function coerceRewardooPaymentRows(rows: unknown[]): RewardooPaymentRow[]
 
 /**
  * 拉取 Rewardoo 打款。
- * 官方参数：payment_begin / payment_end = Rewardoo 打款给创作者的日期区间。
+ * 官方参数：payment_begin / payment_end；单次跨度不得超过 62 天，超长区间按窗口切分。
  */
 export async function fetchRewardooPayments(
   apiToken: string,
@@ -243,26 +244,26 @@ export async function fetchRewardooPayments(
 ): Promise<RewardooPaymentRow[]> {
   const merged = new Map<string, RewardooPaymentRow>();
   let lastError: Error | null = null;
+  const token = apiToken.trim();
+  const chunks = buildRwDateChunks(rangeBegin, rangeEnd);
 
-  const variants: Record<string, string>[] = [
-    { payment_begin: rangeBegin, payment_end: rangeEnd },
-    {},
-  ];
-
-  for (const params of variants) {
+  for (const chunk of chunks) {
     try {
       const parsed = await postRewardooApi('commission', 'payments', {
-        token: apiToken.trim(),
-        ...params,
+        token,
+        payment_begin: chunk.begin,
+        payment_end: chunk.end,
       });
       if (parsed.code !== 0) {
-        lastError = new Error(parsed.message || `Rewardoo Payments API 错误 code=${parsed.code}`);
+        lastError = new Error(
+          parsed.message || `Rewardoo Payments API 错误 code=${parsed.code}`,
+        );
+        /** 参数错误常见于整段过长；切窗后仍失败则继续下一段 */
         continue;
       }
       for (const row of coerceRewardooPaymentRows(parsed.rows)) {
         merged.set(dedupeKey(row), row);
       }
-      if (merged.size > 0) break;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
     }

@@ -375,22 +375,12 @@ export class CommissionPayoutService {
     const syncedAt = new Date();
 
     if (code === 'rewardoo') {
+      /**
+       * 已按 Token 折叠：每个 group = 一个钱包，各自拉一次（勿把 A 钱包结果复用到 B）。
+       */
       const groups = this.collapseRewardooAccountsByToken(accounts);
-      /** 多 Token 先拉第一个；其余复用（RW 提现为账号钱包，避免重复打接口） */
-      let cachedWalletBlock: CommissionPayoutAccountBlock | null = null;
       for (const group of groups) {
-        let block: CommissionPayoutAccountBlock;
-        if (cachedWalletBlock) {
-          block = {
-            ...cachedWalletBlock,
-            channelAccountId: group.primary.id,
-            displayName: group.primary.displayName,
-            affiliateAlias: group.primary.affiliateAlias,
-          };
-        } else {
-          block = await this.buildRewardooAccountLatest(group.primary);
-          cachedWalletBlock = block;
-        }
+        const block = await this.buildRewardooAccountLatest(group.primary);
 
         const payments = filterMonth
           ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
@@ -886,14 +876,17 @@ export class CommissionPayoutService {
   ): CommissionPayoutAccountBlock[] {
     const byFp = new Map<string, CommissionPayoutAccountBlock>();
     for (const block of blocks) {
+      /**
+       * 有打款列表按 Payment 指纹合并；同错同名异常卡也合并，避免 rw 叠出多张一样的「异常」。
+       */
       const fp = block.payments.length
         ? block.payments
             .map((p) => `${p.paymentId}|${p.amountUsd.toFixed(2)}`)
             .sort()
             .join(';')
         : block.error
-          ? `err:${block.channelAccountId}`
-          : 'empty';
+          ? `err:${String(block.error).slice(0, 120)}|${block.displayName}`
+          : `empty:${block.displayName}`;
       const existing = byFp.get(fp);
       if (!existing) {
         byFp.set(fp, { ...block, payments: [...block.payments] });

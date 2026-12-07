@@ -56,7 +56,7 @@ function runTests() {
   assert.equal(
     sumRewardooUnpaidCommissionSummary([
       { amount: '252.69', withdrawal_id: '0' },
-      { amount: '355.48', withdrawal_id: '0' },
+      { sale_comm: '355.48', withdrawal_id: '0' },
       { amount: '186.83', withdrawal_id: '8248758' },
     ]),
     608.17,

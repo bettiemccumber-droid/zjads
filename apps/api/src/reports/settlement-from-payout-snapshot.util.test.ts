@@ -2,6 +2,8 @@ import assert from 'assert';
 import {
   aggregatePayoutSnapshotForSettlement,
   parsePayoutSnapshotPaymentsJson,
+  placeOpenInProgressInMonth,
+  rewardooOpenInProgressUsd,
 } from './settlement-from-payout-snapshot.util';
 
 const agg = aggregatePayoutSnapshotForSettlement(
@@ -45,5 +47,60 @@ const parsed = parsePayoutSnapshotPaymentsJson([
 assert.strictEqual(parsed.length, 1);
 assert.strictEqual(parsed[0].amountUsd, 3.2);
 assert.strictEqual(parsed[0].paymentId, '1');
+
+const decCard = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paidDate: null,
+      requestDate: '2026-12-05',
+      amountUsd: 608.17,
+      status: 'processing',
+      type: 'Payment in Progress',
+    },
+    {
+      paidDate: '2026-11-23',
+      requestDate: '2026-11-15',
+      amountUsd: 186.83,
+      status: 'withdrawn',
+    },
+  ],
+  '2026-12',
+);
+assert.strictEqual(decCard.receivableH1, 608.17);
+assert.strictEqual(decCard.receivableH2, 0);
+assert.strictEqual(decCard.actualH1, 0);
+
+const placed = placeOpenInProgressInMonth(608.17, '2026-12', '2026-12-05');
+assert.strictEqual(placed?.usdH1, 608.17);
+assert.strictEqual(placed?.usdH2, 0);
+assert.strictEqual(placeOpenInProgressInMonth(608.17, '2026-11', '2026-12-05'), null);
+assert.strictEqual(placeOpenInProgressInMonth(0, '2026-12', '2026-12-05'), null);
+
+/** 旧缓存把 Payment in Progress 记在可提现，明细里没有在途行 */
+assert.strictEqual(
+  rewardooOpenInProgressUsd({
+    lines: [{ paidDate: '2026-11-23', requestDate: '2026-11-15', amountUsd: 186.83, status: 'withdrawn' }],
+    paymentInProgressUsd: 0,
+    availableToWithdrawUsd: 608.17,
+  }),
+  608.17,
+);
+/** 已经有在途明细时，不再把 Available（例如 $4.11）算进应收 */
+assert.strictEqual(
+  rewardooOpenInProgressUsd({
+    lines: [{ paidDate: null, requestDate: '2026-12-05', amountUsd: 608.17, status: 'processing' }],
+    paymentInProgressUsd: 0,
+    availableToWithdrawUsd: 4.11,
+  }),
+  0,
+);
+assert.strictEqual(
+  rewardooOpenInProgressUsd({
+    lines: [],
+    paymentInProgressUsd: 608.17,
+    availableToWithdrawUsd: 4.11,
+  }),
+  608.17,
+);
 
 console.log('settlement-from-payout-snapshot.util.test.ts: ok');

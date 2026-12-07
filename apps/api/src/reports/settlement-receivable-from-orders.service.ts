@@ -18,8 +18,8 @@ export interface ReceivableFromOrdersResult {
 }
 
 /**
- * 用本月订单（下单日）汇总 approved+pending。
- * 结算同步不再调用：应收只认打款在途，不能拿订单账面顶上。
+ * 打款在途读失败时，用本月已通过且未支付的订单佣金补应收。
+ * 不含待确认、不含拒付；成功读到在途（含 0）时不要调用。
  */
 @Injectable()
 export class SettlementReceivableFromOrdersService {
@@ -30,20 +30,27 @@ export class SettlementReceivableFromOrdersService {
   ) {}
 
   /**
-   * 按结算月写入各渠道账号应收上下半月（按下单日归月，approved+pending）。
+   * 按结算月写入各渠道账号应收上下半月（按下单日归月，仅已通过）。
+   * @param onlyAccountIds 只补这些账号；不传则补范围内全部账号
    */
   async fillForMonth(
     user: AuthUser,
     month: string,
     queryUserId?: number,
+    onlyAccountIds?: number[],
   ): Promise<ReceivableFromOrdersResult> {
     if (!canEditSettlementActualCommission(user, queryUserId)) {
       throw new ForbiddenException('无权用订单回填该范围的应收佣金');
     }
 
     const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
+    const onlyIds = onlyAccountIds?.filter((id) => Number.isFinite(id)) ?? [];
     const accounts = await this.prisma.channelAccount.findMany({
-      where: { ownerUserId: { in: ownerIds }, isActive: true },
+      where: {
+        ownerUserId: { in: ownerIds },
+        isActive: true,
+        ...(onlyIds.length ? { id: { in: onlyIds } } : {}),
+      },
       include: { platform: true },
       orderBy: { id: 'asc' },
     });

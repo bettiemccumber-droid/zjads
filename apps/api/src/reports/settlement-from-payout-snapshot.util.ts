@@ -28,6 +28,7 @@ export function isPayoutSnapshotReceivableStatus(status: string): boolean {
     s.includes('pending') ||
     s.includes('progress') ||
     s.includes('processing') ||
+    s.includes('hold') ||
     s === 'unpaid'
   );
 }
@@ -124,6 +125,47 @@ export function aggregatePayoutSnapshotForSettlement(
   out.actualH1 = round(out.actualH1);
   out.actualH2 = round(out.actualH2);
   return out;
+}
+
+/**
+ * Rewardoo 当前在途金额。
+ * 优先用快照上的 paymentInProgress。旧缓存把 Payment in Progress 误记在 available，
+ * 且明细里没有任何在途行时，才用这笔可提现数字。已经有在途明细就不再用可提现。
+ */
+export function rewardooOpenInProgressUsd(input: {
+  lines: PayoutSnapshotPaymentLine[];
+  paymentInProgressUsd: number;
+  availableToWithdrawUsd: number | null;
+}): number {
+  const stored = Number(input.paymentInProgressUsd);
+  if (Number.isFinite(stored) && stored > 0) return Math.round(stored * 100) / 100;
+  const hasInProgressLine = input.lines.some((line) =>
+    isPayoutSnapshotReceivableStatus(line.status),
+  );
+  if (hasInProgressLine) return 0;
+  const available =
+    input.availableToWithdrawUsd == null ? 0 : Number(input.availableToWithdrawUsd);
+  if (!Number.isFinite(available) || available <= 0) return 0;
+  return Math.round(available * 100) / 100;
+}
+
+/**
+ * 打款明细里没有落在本月的在途时，把快照上的在途合计放进锚点日所在半月。
+ * 锚点日不在本月则返回 null，避免把当前在途灌进历史月。
+ */
+export function placeOpenInProgressInMonth(
+  openUsd: number,
+  month: string,
+  anchorYmd: string | null,
+): { usdH1: number; usdH2: number } | null {
+  if (!Number.isFinite(openUsd) || openUsd <= 0) return null;
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const ymd = (anchorYmd || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || !ymd.startsWith(`${month}-`)) return null;
+  const amount = Math.round(openUsd * 100) / 100;
+  const day = Number(ymd.slice(8, 10));
+  if (day <= 15) return { usdH1: amount, usdH2: 0 };
+  return { usdH1: 0, usdH2: amount };
 }
 
 /**

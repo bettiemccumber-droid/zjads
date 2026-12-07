@@ -174,13 +174,17 @@ export async function fetchNetworkV2PaymentSummaryForRange(
   return [...merged.values()];
 }
 
-/** Payment in Progress / pending 等在途状态 */
+/**
+ * 在途：Payment in Progress、Pending、On Hold。
+ * LinkHaitao 卡片写 On Hold，列表状态是 Pending。
+ */
 export function isNetworkV2SummaryReceivableStatus(status: string): boolean {
   const s = status.toLowerCase();
   return (
     s.includes('pending') ||
     s.includes('progress') ||
     s.includes('processing') ||
+    s.includes('hold') ||
     s === 'unpaid'
   );
 }
@@ -224,6 +228,14 @@ export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[
 
     if (isNetworkV2SummaryReceivableStatus(status)) {
       paymentInProgressUsd += amount;
+      payments.push({
+        paymentId: row.payment_id != null ? String(row.payment_id) : '',
+        paidDate: null,
+        requestDate: parseNetworkV2SummaryRequestDate(row),
+        amountUsd: Math.round(amount * 100) / 100,
+        status: status || 'Pending',
+        type: String(row.payment_type ?? row.type ?? '').trim() || '—',
+      });
       continue;
     }
     if (!isNetworkV2SummaryActualStatus(status)) continue;
@@ -244,7 +256,12 @@ export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[
     ),
   );
 
-  const paidTotalUsd = Math.round(payments.reduce((s, p) => s + p.amountUsd, 0) * 100) / 100;
+  const paidTotalUsd =
+    Math.round(
+      payments
+        .filter((p) => isNetworkV2SummaryActualStatus(p.status))
+        .reduce((s, p) => s + p.amountUsd, 0) * 100,
+    ) / 100;
   return {
     payments,
     paymentInProgressUsd: Math.round(paymentInProgressUsd * 100) / 100,

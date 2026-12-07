@@ -7,11 +7,23 @@ import { persistPaymentHalvesByAccountOwner } from './settlement-commission-pers
 import { SettlementActualCommissionService } from './settlement-actual-commission.service';
 import { SettlementReceivableCommissionService } from './settlement-receivable-commission.service';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
+import { SettlementReceivableFromOrdersService } from './settlement-receivable-from-orders.service';
 import {
   aggregatePayoutSnapshotForSettlement,
   parsePayoutSnapshotPaymentsJson,
+  placeOpenInProgressInMonth,
+  rewardooOpenInProgressUsd,
 } from './settlement-from-payout-snapshot.util';
 import { stashPaymentSyncHalves } from './settlement-payment-sync-feedback.util';
+
+/**
+ * 快照上的在途合计。非正数当 0。
+ */
+function roundOpenUsd(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
+}
 
 export interface PayoutSnapshotImportLine {
   channelAccountId: number;
@@ -40,6 +52,7 @@ export class SettlementFromPayoutSnapshotService {
     private readonly prisma: PrismaService,
     private readonly receivable: SettlementReceivableCommissionService,
     private readonly actual: SettlementActualCommissionService,
+    private readonly receivableFromOrders: SettlementReceivableFromOrdersService,
   ) {}
 
   /**
@@ -113,8 +126,27 @@ export class SettlementFromPayoutSnapshotService {
 
       const lines = parsePayoutSnapshotPaymentsJson(snap.paymentsJson);
       const agg = aggregatePayoutSnapshotForSettlement(lines, month);
-      const receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
+      let receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
       const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
+      /**
+       * 在途卡片有时只写在快照合计上，没有进明细。
+       * 本月明细没有在途时，用这个合计放进当前月，不灌进历史月。
+       */
+      if (receivable.usdH1 + receivable.usdH2 <= 0) {
+        const open =
+          account.platform.code === 'rewardoo'
+            ? rewardooOpenInProgressUsd({
+                lines,
+                paymentInProgressUsd: Number(snap.paymentInProgressUsd),
+                availableToWithdrawUsd:
+                  snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd),
+              })
+            : roundOpenUsd(snap.paymentInProgressUsd);
+        const today = new Date().toISOString().slice(0, 10);
+        const anchor = today.startsWith(month) ? today : null;
+        const placed = placeOpenInProgressInMonth(open, month, anchor);
+        if (placed) receivable = placed;
+      }
       /**
        * 缓存读取成功就写入在途应收，含 0，避免旧的订单账面留在应收里。
        * 缓存报错且本月金额为 0 时不覆盖。
@@ -155,7 +187,38 @@ export class SettlementFromPayoutSnapshotService {
       );
     }
 
+    await this.fillApprovedUnpaidWhereUnread(user, month, queryUserId, synced);
+
     return { month, source: 'commission_payout_snapshot', synced };
+  }
+
+  /**
+   * 在途完全没读到（无缓存或缓存报错且金额为 0）时，只用已通过且未支付的订单佣金补应收。
+   * 成功读到在途、包括真的是 0，都不补。
+   */
+  private async fillApprovedUnpaidWhereUnread(
+    user: AuthUser,
+    month: string,
+    queryUserId: number | undefined,
+    synced: PayoutSnapshotImportLine[],
+  ): Promise<void> {
+    const unreadIds = synced
+      .filter((line) => Boolean(line.error) && line.receivable.usdH1 + line.receivable.usdH2 <= 0)
+      .map((line) => line.channelAccountId);
+    if (!unreadIds.length) return;
+
+    const filled = await this.receivableFromOrders.fillForMonth(
+      user,
+      month,
+      queryUserId,
+      unreadIds,
+    );
+    for (const line of synced) {
+      const half = filled.byAccount[String(line.channelAccountId)];
+      if (!half) continue;
+      line.receivable = { usdH1: half.usdH1, usdH2: half.usdH2 };
+      line.error = undefined;
+    }
   }
 
   private async resolveOwnerUserIds(user: AuthUser, queryUserId?: number): Promise<number[]> {

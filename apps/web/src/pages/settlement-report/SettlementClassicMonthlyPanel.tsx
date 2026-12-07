@@ -1317,7 +1317,7 @@ export default function SettlementClassicMonthlyPanel({
             title={
               isAdmin && scopeUserId == null
                 ? '全公司：只读佣金打款缓存里的在途应收和已付实收，绝不打联盟；缺数据请先在「佣金打款」同步，或改选员工'
-                : '应收取打款在途（没有在途就是 0）；实收默认取佣金打款缓存，无该月 Paid 才打联盟'
+                : '应收取打款在途（Rewardoo 记 Payment in Progress；读不到才用已通过且未支付）。实收默认取佣金打款缓存，无该月 Paid 才打联盟'
             }
           >
             <Button
@@ -1735,7 +1735,7 @@ export default function SettlementClassicMonthlyPanel({
           </Spin>
           <p className="sr-tip">
             <strong>账期</strong>是下单月佣金；<strong>失效</strong>是拒付。
-            <strong>应收</strong>是打款在途，没有在途就是 $0。
+            <strong>应收</strong>是打款在途（Rewardoo 的 Payment in Progress）。读不到在途时，只补已通过且尚未支付的佣金。
             <strong>实收</strong>按打款日归月：该月没 Paid 就是 $0。
             全公司默认「汇总」按员工收拢；「细分」才展开各渠道。浅色为空、深色为有数；改数请切细分或选员工。收款人见{' '}
             <Link to="/channel-accounts">平台账号</Link>。

@@ -37,7 +37,8 @@ const halves = aggregateReceivableHalvesFromOrders(
 );
 
 assert.strictEqual(halves['1']?.usdH1, 100);
-assert.strictEqual(halves['1']?.usdH2, 40);
+/** 待确认不是已通过，不进应收兜底 */
+assert.strictEqual(halves['1']?.usdH2, 0);
 /** 确认日落在 8 月但下单在 7 月 → 不进 8 月应收（与账期同口径） */
 assert.strictEqual(halves['2'], undefined);
 /** 拒付不计入应收 */

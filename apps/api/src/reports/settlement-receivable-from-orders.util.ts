@@ -1,6 +1,7 @@
 /**
  * 结算应收兜底：按下单日归入结算月上下半月（与账期同月）。
- * 金额取 approved + pending；仅在打款 API/缓存无应收时使用。
+ * 只计已通过（approved）且尚未支付的佣金，不含待确认、不含拒付。
+ * 仅在打款在途读失败时使用，成功读到 0 不走这里。
  */
 
 import { resolveOrderCommissionBuckets } from '../common/order-commission-buckets.util';
@@ -32,7 +33,7 @@ export function aggregateReceivableHalvesFromOrders(
     if (!ymd.startsWith(`${month}-`)) continue;
 
     const buckets = resolveOrderCommissionBuckets(o);
-    const amount = roundMoney(buckets.approved + buckets.pending);
+    const amount = roundMoney(buckets.approved);
     if (amount <= 0) continue;
 
     const day = Number(ymd.slice(8, 10));

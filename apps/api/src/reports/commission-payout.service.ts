@@ -290,7 +290,7 @@ export class CommissionPayoutService {
         notes:
           code === 'rewardoo'
             ? [
-                'Rewardoo 提现为账号钱包级（Available / In Progress / Total Paid），不按频道拆分。',
+                'Rewardoo 提现为账号钱包级：频道 Token 不同也可共用同一套打款记录（任一 Token 可拉全量）。',
                 '月份为可选筛选，按 Paid Date 过滤列表。',
               ]
             : [
@@ -376,30 +376,55 @@ export class CommissionPayoutService {
 
     if (code === 'rewardoo') {
       /**
-       * 已按 Token 折叠：每个 group = 一个钱包，各自拉一次（勿把 A 钱包结果复用到 B）。
+       * RW 频道 Token 可不同，但打款是账号钱包级：任意一个可用 Token 拉到的 Payments
+       * 即该钱包全部打款记录。成功一次后复用到全部频道，避免重复打接口与叠卡。
        */
       const groups = this.collapseRewardooAccountsByToken(accounts);
-      for (const group of groups) {
-        const block = await this.buildRewardooAccountLatest(group.primary);
+      let walletBlock: CommissionPayoutAccountBlock | null = null;
+      let lastFail: CommissionPayoutAccountBlock | null = null;
 
+      for (const group of groups) {
+        if (walletBlock && !walletBlock.error) break;
+        const attempt = await this.buildRewardooAccountLatest(group.primary);
+        if (!attempt.error) {
+          walletBlock = attempt;
+          break;
+        }
+        lastFail = attempt;
+      }
+
+      const shared = walletBlock ?? lastFail;
+      if (!shared) {
+        /* 无账号 */
+      } else {
+        const allAliases = [
+          ...new Set(
+            groups
+              .flatMap((g) => g.aliases)
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        ];
+        const primaryName =
+          groups.find((g) => g.primary.id === shared.channelAccountId)?.primary.displayName ??
+          groups[0]?.primary.displayName ??
+          shared.displayName;
         const payments = filterMonth
-          ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
-          : block.payments;
+          ? shared.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
+          : shared.payments;
         const viewBlock: CommissionPayoutAccountBlock = {
-          ...block,
-          displayName: `Rewardoo 钱包 · ${group.primary.displayName}`,
-          affiliateAlias: group.aliases.length
-            ? group.aliases.join(' / ')
-            : '账号级提现',
+          ...shared,
+          displayName: `Rewardoo 钱包 · ${primaryName}`,
+          affiliateAlias: allAliases.length ? allAliases.join(' / ') : '账号级提现',
           payments,
           paidInMonthUsd: filterMonth
             ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
-            : block.paidInMonthUsd,
+            : shared.paidInMonthUsd,
           orderSide: emptyOrderSide(),
         };
         blocks.push(viewBlock);
-        for (const account of group.members) {
-          await this.upsertPayoutSnapshot(code, account, block, syncedAt);
+        for (const account of accounts) {
+          await this.upsertPayoutSnapshot(code, account, shared, syncedAt);
         }
       }
     } else if (V2_SUMMARY_PLATFORMS.has(code)) {
@@ -451,7 +476,7 @@ export class CommissionPayoutService {
         notes:
           code === 'rewardoo'
             ? [
-                '已同步 Rewardoo 账号钱包打款（不按频道拆分；相同 Payment 列表会自动合并）。',
+                'Rewardoo 打款按账号钱包：频道 Token 可不同，任一可用 Token 即可拉全量打款并写到全部频道。',
                 '之后打开页面将直接读库，无需再等。',
               ]
             : [

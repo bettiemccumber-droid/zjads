@@ -173,6 +173,47 @@ export function rewardooOpenInProgressUsd(input: {
 }
 
 /**
+ * 同一钱包的打款指纹。没有明细且在途为 0 时返回 null，不参与去重。
+ */
+export function payoutWalletFingerprint(
+  lines: PayoutSnapshotPaymentLine[],
+  paymentInProgressUsd: number,
+): string | null {
+  const open = Math.round((Number(paymentInProgressUsd) || 0) * 100);
+  const parts = lines
+    .map((line) =>
+      [
+        String(line.paymentId ?? '').trim(),
+        String(line.status ?? '').trim().toLowerCase(),
+        Math.round((Number(line.amountUsd) || 0) * 100),
+        line.paidDate ?? '',
+        line.requestDate ?? '',
+      ].join(':'),
+    )
+    .sort();
+  if (parts.length === 0 && open <= 0) return null;
+  return `${open}|${parts.join(';')}`;
+}
+
+/**
+ * 同一员工、同一平台、同一打款指纹只保留第一笔。
+ * 多频道共用一个钱包时，后面的频道不再记这笔应收/实收。
+ * @returns true 表示这笔要记入报表
+ */
+export function keepSharedWalletAmount(
+  seen: Set<string>,
+  ownerUserId: number,
+  platformCode: string,
+  fingerprint: string | null,
+): boolean {
+  if (!fingerprint) return true;
+  const key = `${ownerUserId}|${platformCode}|${fingerprint}`;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}
+
+/**
  * 打款明细里没有落在本月的在途时，把快照上的在途合计放进锚点日所在半月。
  * 锚点日不在本月则返回 null，避免把当前在途灌进历史月。
  */

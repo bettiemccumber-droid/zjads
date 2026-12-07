@@ -2,7 +2,9 @@ import assert from 'assert';
 import {
   aggregatePayoutSnapshotForSettlement,
   dropMisfiledRewardooInProgressLines,
+  keepSharedWalletAmount,
   parsePayoutSnapshotPaymentsJson,
+  payoutWalletFingerprint,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
 } from './settlement-from-payout-snapshot.util';
@@ -130,5 +132,18 @@ const kept = dropMisfiledRewardooInProgressLines(
 );
 assert.strictEqual(kept.some((line) => line.amountUsd === 608.17), true);
 assert.strictEqual(kept.some((line) => line.amountUsd === 4.11), false);
+
+const walletLines = [
+  { paymentId: '18667', paidDate: null, requestDate: '2026-12-07', amountUsd: 2957.62, status: 'In Progress' },
+];
+const fp = payoutWalletFingerprint(walletLines, 2957.62);
+assert.strictEqual(fp, payoutWalletFingerprint([...walletLines], 2957.62));
+assert.strictEqual(payoutWalletFingerprint([], 0), null);
+const seen = new Set<string>();
+assert.strictEqual(keepSharedWalletAmount(seen, 8, 'rewardoo', fp), true);
+assert.strictEqual(keepSharedWalletAmount(seen, 8, 'rewardoo', fp), false);
+assert.strictEqual(keepSharedWalletAmount(seen, 9, 'rewardoo', fp), true);
+assert.strictEqual(keepSharedWalletAmount(seen, 8, 'linkbux', fp), true);
+assert.strictEqual(keepSharedWalletAmount(seen, 8, 'rewardoo', null), true);
 
 console.log('settlement-from-payout-snapshot.util.test.ts: ok');

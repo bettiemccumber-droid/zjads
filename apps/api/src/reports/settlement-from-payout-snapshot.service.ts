@@ -11,7 +11,9 @@ import { SettlementReceivableFromOrdersService } from './settlement-receivable-f
 import {
   aggregatePayoutSnapshotForSettlement,
   dropMisfiledRewardooInProgressLines,
+  keepSharedWalletAmount,
   parsePayoutSnapshotPaymentsJson,
+  payoutWalletFingerprint,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
 } from './settlement-from-payout-snapshot.util';
@@ -106,6 +108,8 @@ export class SettlementFromPayoutSnapshotService {
     const receivableBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const actualBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const synced: PayoutSnapshotImportLine[] = [];
+    /** 同一钱包已经记过的频道，避免多频道把同一笔在途加总 */
+    const seenWallets = new Set<string>();
 
     for (const account of accounts) {
       const key = String(account.id);
@@ -134,7 +138,7 @@ export class SettlementFromPayoutSnapshotService {
           : rawLines;
       const agg = aggregatePayoutSnapshotForSettlement(lines, month);
       let receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
-      const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
+      let actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
       /**
        * 在途卡片有时只写在快照合计上，没有进明细。
        * 本月明细没有在途时，用这个合计放进当前月，不灌进历史月。
@@ -164,7 +168,19 @@ export class SettlementFromPayoutSnapshotService {
         snap.lastError?.trim()
           ? `打款缓存曾报错：${snap.lastError.trim().slice(0, 120)}`
           : undefined;
-      if (!cacheFailedEmpty) {
+      const keepWallet = keepSharedWalletAmount(
+        seenWallets,
+        account.ownerUserId,
+        account.platform.code,
+        payoutWalletFingerprint(lines, Number(snap.paymentInProgressUsd)),
+      );
+      if (!keepWallet) {
+        receivable = { usdH1: 0, usdH2: 0 };
+        actual = { usdH1: 0, usdH2: 0 };
+        receivableBatch[key] = receivable;
+        actualBatch[key] = actual;
+        lineError = undefined;
+      } else if (!cacheFailedEmpty) {
         stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
         if (monthSum > 0) lineError = undefined;
       }

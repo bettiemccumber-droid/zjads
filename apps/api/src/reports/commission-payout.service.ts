@@ -4,6 +4,7 @@ import axios from 'axios';
 import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
 import {
   dedupeLinkbuxMerchantCommissionRows,
+  collectLinkbuxOpenPaymentBatches,
   fetchLinkbuxAvailableToWithdraw,
   fetchLinkbuxOpenPaymentBatches,
   fetchLinkbuxMerchantCommissions,
@@ -1068,16 +1069,30 @@ export class CommissionPayoutService {
 
       for (const m of months) {
         const { startDate, endDate } = monthToDateRange(m);
+        const validationEnd = endDate > today ? today : endDate;
+        const validationBegin = linkbuxValidationBeginDate(validationEnd);
         try {
-          const validationBegin = linkbuxValidationBeginDate(endDate);
           const paidRows = await fetchLinkbuxMerchantCommissionsByPaidDate(
             token,
             validationBegin,
-            endDate,
+            validationEnd,
             startDate,
-            endDate,
+            endDate > today ? today : endDate,
           );
           detailRows.push(...paidRows);
+        } catch (err) {
+          detailError = err instanceof Error ? err.message : String(err);
+        }
+        /**
+         * 按 paid_date 拉不到 In Progress。同一校验窗口再拉一遍，留下已有 payment_id、还没 paid_date 的行。
+         */
+        try {
+          const validationRows = await fetchLinkbuxMerchantCommissions(
+            token,
+            validationBegin,
+            validationEnd,
+          );
+          detailRows.push(...validationRows);
         } catch (err) {
           detailError = err instanceof Error ? err.message : String(err);
         }
@@ -1116,29 +1131,35 @@ export class CommissionPayoutService {
       }
 
       /**
-       * 按 paid_date 拉不到 In Progress。有 payment_id、没有 paid_date 的明细才是已发起的提现。
+       * 已付查询不含 In Progress。明细里有 payment_id、没有 paid_date 的，才是已发起的提现。
        */
+      const openBatches = [...collectLinkbuxOpenPaymentBatches(detailRows, today)];
       try {
-        const openBatches = await fetchLinkbuxOpenPaymentBatches(token, today);
-        const seen = new Set(payments.map((p) => p.paymentId).filter(Boolean));
-        let openSum = 0;
-        for (const batch of openBatches) {
-          openSum += batch.amountUsd;
-          if (seen.has(batch.paymentId)) continue;
-          payments.push({
-            paymentId: batch.paymentId,
-            paidDate: null,
-            requestDate: batch.requestDate || today,
-            amountUsd: batch.amountUsd,
-            status: 'In Progress',
-            type: '—',
-          });
-        }
-        openSum = roundMoney(openSum);
-        if (openSum > paymentInProgressUsd) paymentInProgressUsd = openSum;
+        openBatches.push(...(await fetchLinkbuxOpenPaymentBatches(token, today)));
       } catch {
-        /* 在途批次失败不影响已付列表 */
+        /* 补拉失败时保留上面已经按月拿到的在途 */
       }
+      const seen = new Set(payments.map((p) => p.paymentId).filter(Boolean));
+      const bestOpen = new Map<string, (typeof openBatches)[number]>();
+      for (const batch of openBatches) {
+        const prev = bestOpen.get(batch.paymentId);
+        if (!prev || batch.amountUsd > prev.amountUsd) bestOpen.set(batch.paymentId, batch);
+      }
+      let openSum = 0;
+      for (const batch of bestOpen.values()) {
+        openSum += batch.amountUsd;
+        if (seen.has(batch.paymentId)) continue;
+        payments.push({
+          paymentId: batch.paymentId,
+          paidDate: null,
+          requestDate: batch.requestDate || today,
+          amountUsd: batch.amountUsd,
+          status: 'In Progress',
+          type: '—',
+        });
+      }
+      openSum = roundMoney(openSum);
+      if (openSum > paymentInProgressUsd) paymentInProgressUsd = openSum;
 
       const paidTotal = roundMoney(
         payments

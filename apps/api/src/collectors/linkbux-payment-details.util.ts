@@ -444,14 +444,29 @@ export async function fetchLinkbuxOpenPaymentBatches(
   const endDate = new Date(`${asOfYmd}T00:00:00.000Z`);
   while (cursor <= endDate) {
     const chunkEnd = new Date(cursor);
-    chunkEnd.setUTCDate(chunkEnd.getUTCDate() + 61);
+    chunkEnd.setUTCDate(chunkEnd.getUTCDate() + 60);
     if (chunkEnd > endDate) chunkEnd.setTime(endDate.getTime());
-    const rows = await fetchLinkbuxMerchantCommissions(
-      token,
-      cursor.toISOString().slice(0, 10),
-      chunkEnd.toISOString().slice(0, 10),
-    );
-    all.push(...rows);
+    const chunkBegin = cursor.toISOString().slice(0, 10);
+    const chunkUntil = chunkEnd.toISOString().slice(0, 10);
+    try {
+      const rows = await fetchLinkbuxMerchantCommissions(token, chunkBegin, chunkUntil);
+      all.push(...rows);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const rateLimited = message.includes('1006') || message.includes('频繁');
+      if (!rateLimited) {
+        cursor = new Date(chunkEnd);
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, 15000));
+      try {
+        const rows = await fetchLinkbuxMerchantCommissions(token, chunkBegin, chunkUntil);
+        all.push(...rows);
+      } catch {
+        /* 这一段失败不影响其它窗口里已经拿到的在途 */
+      }
+    }
     cursor = new Date(chunkEnd);
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }

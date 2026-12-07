@@ -3,7 +3,10 @@ import {
   aggregateNetworkV2PaymentSummaryForSettlement,
   type NetworkV2PaymentSummaryRow,
 } from './network-v2-payment-summary.util';
-import { splitNetworkV2SummaryForPayout } from './network-v2-payment-summary.util';
+import {
+  classifyV2UnpaidBalance,
+  splitNetworkV2SummaryForPayout,
+} from './network-v2-payment-summary.util';
 import { splitPartnermaticSummaryForPayout } from './partnermatic-payments.util';
 
 function runTests() {
@@ -55,6 +58,17 @@ function runTests() {
   assert.equal(onHold.paidTotalUsd, 0);
   assert.equal(onHold.payments.length, 2);
   assert.equal(onHold.payments.every((p) => p.paidDate == null), true);
+
+  /** PartnerMatic：列表只有已支付时，已核准未付是 Payment in Progress，可提现是 0 */
+  const pm = classifyV2UnpaidBalance(0, 622.42);
+  assert.equal(pm.availableUsd, 0);
+  assert.equal(pm.inProgressUsd, 622.42);
+  assert.equal(pm.extraInProgressUsd, 622.42);
+  /** 列表里已有 On Hold 时，不再把同一笔未付再加一次 */
+  const lh = classifyV2UnpaidBalance(311.55, 311.55);
+  assert.equal(lh.availableUsd, 0);
+  assert.equal(lh.inProgressUsd, 311.55);
+  assert.equal(lh.extraInProgressUsd, 0);
 
   console.log('partnermatic-payments.util.test.ts: ok');
 }

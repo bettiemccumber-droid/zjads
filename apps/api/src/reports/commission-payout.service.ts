@@ -37,6 +37,7 @@ import { fetchCollabglowPaymentSummary } from '../collectors/collabglow-payments
 import { fetchBrandsparkhubPaymentSummary } from '../collectors/brandsparkhub-payments.util';
 import { fetchLinkhaitaoPaymentSummary } from '../collectors/linkhaitao-payments.util';
 import {
+  classifyV2UnpaidBalance,
   splitNetworkV2SummaryForPayout,
   type NetworkV2PaymentSummaryRow,
 } from '../collectors/network-v2-payment-summary.util';
@@ -659,8 +660,8 @@ export class CommissionPayoutService {
 
   /**
    * V2 系（PM/UI/LH/FS/CG/BSH）Payment Summary → 打款列表。
-   * 可提现：Payment Summary 无 Available 卡；用「本地已核准佣金 − 已付合计」对齐后台
-   * Available to Withdraw（PM/FS/CG 已与后台金额一致）。
+   * 在途：列表里的 Pending / On Hold / Payment in Progress。
+   * 列表只有已支付行时，已核准未付记在途（后台 Payment in Progress），可提现为 0。
    */
   private async buildNetworkV2SummaryAccountLatest(
     code: CommissionPayoutPlatform,
@@ -693,21 +694,32 @@ export class CommissionPayoutService {
 
       const rangeBegin = shiftDays(today, -400);
       const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
-      const { payments, paymentInProgressUsd, paidTotalUsd } =
-        splitNetworkV2SummaryForPayout(rows);
-      const availableToWithdrawUsd = await this.resolveApprovedMinusPaidAvailable(
+      const split = splitNetworkV2SummaryForPayout(rows);
+      const payments = [...split.payments];
+      const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,
-        paidTotalUsd,
+        split.paidTotalUsd,
       );
+      const classified = classifyV2UnpaidBalance(split.paymentInProgressUsd, unpaidApproved);
+      if (classified.extraInProgressUsd > 0) {
+        payments.push({
+          paymentId: '',
+          paidDate: null,
+          requestDate: today,
+          amountUsd: classified.extraInProgressUsd,
+          status: 'processing',
+          type: 'Payment in Progress',
+        });
+      }
 
       return {
         channelAccountId: account.id,
         displayName: account.displayName,
         affiliateAlias: account.affiliateAlias,
-        availableToWithdrawUsd,
-        paymentInProgressUsd,
-        paidInMonthUsd: paidTotalUsd,
-        paidInWindowUsd: paidTotalUsd,
+        availableToWithdrawUsd: classified.availableUsd,
+        paymentInProgressUsd: classified.inProgressUsd,
+        paidInMonthUsd: split.paidTotalUsd,
+        paidInWindowUsd: split.paidTotalUsd,
         payments,
         orderSide: emptyOrderSide(),
       };
@@ -728,8 +740,7 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 可提现近似：本地 normalizedStatus=approved 佣金合计 − 已付打款合计。
-   * 仅用于写入 available 字段，不改动 payments / 在途 / 已付列表。
+   * 本地已核准佣金合计减去已付打款。付款列表没有在途行时，这笔是在途，不是可提现。
    */
   private async resolveApprovedMinusPaidAvailable(
     channelAccountId: number,

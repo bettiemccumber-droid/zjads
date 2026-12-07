@@ -384,7 +384,7 @@ export class ReportsController {
     return ok(result, msg);
   }
 
-  /** 一键核算：Google 广告费 + 各联盟应收/实收 */
+  /** 一键核算：单员工拉 Google 广告费 + 应收/实收；全公司跳过广告费 API，只填应收/实收 */
   @Post('settlement-monthly/sync-account')
   async syncSettlementAccount(
     @CurrentUser() user: AuthUser,
@@ -396,7 +396,12 @@ export class ReportsController {
       body.month,
       queryUserId,
     );
-    return ok(result, '结算核算同步完成');
+    return ok(
+      result,
+      result.skippedGoogleAdsApi
+        ? '全员核算完成（未拉 Google 广告费，沿用库内；已填应收/实收）'
+        : '结算核算同步完成',
+    );
   }
 
   /** 从 LinkBux Payment Details API 同步 LB 列应收/实收 */

@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   InputNumber,
+  Modal,
   Segmented,
   Select,
   Space,
@@ -302,14 +303,29 @@ export default function SettlementClassicMonthlyPanel({
 
   /**
    * 从 Google Ads API 拉本月广告费，写入后再刷新报表。
+   * 全员会串行打很多子账号，可能很久；建议按员工同步。
    */
   const syncGoogleAdsSpend = useCallback(async () => {
-    setSyncingAdSpend(true);
     const companyWide = isAdmin && scopeUserId == null;
+    if (companyWide) {
+      const ok = await new Promise<boolean>((resolve) => {
+        Modal.confirm({
+          title: '全员同步 Google 广告费？',
+          content:
+            '会逐个拉全部员工的 Google 子账号，可能要很久并一直转圈。建议上方改选某个员工再同步。仍要全员继续吗？',
+          okText: '继续全员同步',
+          cancelText: '取消',
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (!ok) return;
+    }
+    setSyncingAdSpend(true);
     setAdSpendSyncNote({
       type: 'info',
       text: companyWide
-        ? '正在为全员同步 Google 广告费…'
+        ? '正在为全员同步 Google 广告费（较慢，请耐心等待）…'
         : '正在从 Google Ads API 同步广告费…',
     });
     try {
@@ -412,23 +428,29 @@ export default function SettlementClassicMonthlyPanel({
   }, [effectiveScopeUserId, isAdmin, loadReport, monthStr, scopeUserId]);
 
   /**
-   * 一键核算：Google 广告费 + 各联盟应收/实收。
+   * 一键核算：单员工 = Google 广告费 + 应收/实收；全公司跳过 Google API（防卡死），只填应收/实收。
    */
   const syncAccount = useCallback(async () => {
     setSyncingAccount(true);
-    setSyncingAdSpend(true);
-    setSyncingPayments(true);
     const companyWide = isAdmin && scopeUserId == null;
-    setAdSpendSyncNote({
-      type: 'info',
-      text: companyWide ? '正在为全员同步 Google 广告费…' : '正在同步 Google 广告费…',
-    });
-    setPaymentsSyncNote({
-      type: 'info',
-      text: companyWide
-        ? '广告费完成后将为全员填应收/实收（实收先读打款缓存，避免拖慢）…'
-        : '广告费完成后填应收/实收（实收先读打款缓存；无 Paid 才打联盟）…',
-    });
+    setSyncingAdSpend(!companyWide);
+    setSyncingPayments(true);
+    if (companyWide) {
+      setAdSpendSyncNote({
+        type: 'info',
+        text: '全员一键核算不拉 Google 广告费（沿用库内）；正在填应收/实收…',
+      });
+      setPaymentsSyncNote({
+        type: 'info',
+        text: '正在为全员填应收/实收（实收先读打款缓存）…',
+      });
+    } else {
+      setAdSpendSyncNote({ type: 'info', text: '正在同步 Google 广告费…' });
+      setPaymentsSyncNote({
+        type: 'info',
+        text: '广告费完成后填应收/实收（实收先读打款缓存；无 Paid 才打联盟）…',
+      });
+    }
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
       if (effectiveScopeUserId != null) {
@@ -436,6 +458,7 @@ export default function SettlementClassicMonthlyPanel({
       }
       const { data } = await api.post<
         ApiResult<{
+          skippedGoogleAdsApi?: boolean;
           adSpend: {
             syncedCount: number;
             noPermissionCount: number;
@@ -445,29 +468,39 @@ export default function SettlementClassicMonthlyPanel({
           };
           payments: PaymentsSyncResult;
         }>
-      >('/reports/settlement-monthly/sync-account', body, { timeout: 600_000 });
+      >('/reports/settlement-monthly/sync-account', body, {
+        timeout: companyWide ? 180_000 : 600_000,
+      });
       if (!data.success) {
         setAdSpendSyncNote({ type: 'error', text: data.message || '核算失败' });
         setPaymentsSyncNote({ type: 'error', text: data.message || '核算失败' });
         message.error(data.message || '核算失败');
         return;
       }
+      const skippedAds = Boolean(data.data.skippedGoogleAdsApi) || companyWide;
       const ad = data.data.adSpend;
-      const adParts = [`API ${ad.syncedCount} 个（$${Number(ad.costUsd ?? 0).toFixed(2)}）`];
-      if (ad.mccBoundCount > 0) adParts.push(`新绑 MCC ${ad.mccBoundCount}`);
-      if (ad.noPermissionCount > 0) adParts.push(`无权限沿用 Sheet ${ad.noPermissionCount}`);
-      if (ad.failedCount > 0) adParts.push(`失败 ${ad.failedCount}`);
-      const adText = `广告费：${adParts.join('，')}`;
-      const adType = ad.failedCount > 0 ? 'error' : ad.noPermissionCount > 0 ? 'warning' : 'success';
+      let adText: string;
+      let adType: 'success' | 'warning' | 'error' = 'success';
+      if (skippedAds) {
+        adText = '广告费：沿用库内（全员未拉 Google API；要刷新请点「同步广告费」或选员工）';
+        adType = 'warning';
+      } else {
+        const adParts = [`API ${ad.syncedCount} 个（$${Number(ad.costUsd ?? 0).toFixed(2)}）`];
+        if (ad.mccBoundCount > 0) adParts.push(`新绑 MCC ${ad.mccBoundCount}`);
+        if (ad.noPermissionCount > 0) adParts.push(`无权限沿用 Sheet ${ad.noPermissionCount}`);
+        if (ad.failedCount > 0) adParts.push(`失败 ${ad.failedCount}`);
+        adText = `广告费：${adParts.join('，')}`;
+        adType = ad.failedCount > 0 ? 'error' : ad.noPermissionCount > 0 ? 'warning' : 'success';
+      }
       setAdSpendSyncNote({ type: adType, text: adText });
 
       const paySummary = summarizePaymentsSync(data.data.payments);
       setPaymentsSyncNote(paySummary);
 
       const overall =
-        ad.failedCount > 0 || paySummary.type === 'error'
+        (!skippedAds && ad.failedCount > 0) || paySummary.type === 'error'
           ? 'error'
-          : ad.noPermissionCount > 0 || paySummary.type === 'warning'
+          : skippedAds || ad.noPermissionCount > 0 || paySummary.type === 'warning'
             ? 'warning'
             : 'success';
       const overallText = `${adText}；${paySummary.text}`;
@@ -1268,7 +1301,7 @@ export default function SettlementClassicMonthlyPanel({
           <Tooltip
             title={
               isAdmin && scopeUserId == null
-                ? '全公司：广告费 API + 全员应收/实收（实收先读佣金打款缓存，有 Paid 不再打联盟）'
+                ? '全公司：跳过 Google 广告费 API（沿用库内），只快填全员应收/实收；广告费请点「同步广告费」或选员工'
                 : '同步 Google 广告费；实收先读佣金打款缓存，无该月 Paid 才打联盟；应收按本月订单补'
             }
           >

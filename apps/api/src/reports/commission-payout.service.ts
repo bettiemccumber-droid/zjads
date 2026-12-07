@@ -20,7 +20,7 @@ import {
   type LinkbuxPaymentRow,
 } from '../collectors/linkbux-payments.util';
 import {
-  fetchRewardooPaymentInProgress,
+  fetchRewardooAvailableToWithdraw,
   fetchRewardooPayments,
   inferRewardooAvailableBalance,
   isRewardooActualStatus,
@@ -826,32 +826,19 @@ export class CommissionPayoutService {
         payments.push(this.toRewardooPaymentLine(row, amount));
       }
 
-      /**
-       * 后台 Payment in Progress 不出现在已支付列表里。
-       * Commission Summary 里尚未支付的合计就是这张卡片；已从打款行计入的不再重复加。
-       */
-      const summaryInProgress = await this.resolveRewardooInProgress(token);
-      const extraInProgress = roundMoney(summaryInProgress - paymentInProgressUsd);
-      if (extraInProgress > 0) {
-        paymentInProgressUsd = roundMoney(summaryInProgress);
-        payments.push({
-          paymentId: '',
-          paidDate: null,
-          requestDate: today,
-          amountUsd: extraInProgress,
-          status: 'processing',
-          type: 'Payment in Progress',
-        });
-      }
-
       payments.sort((a, b) =>
         String(b.paidDate || b.requestDate || '').localeCompare(
           String(a.paidDate || a.requestDate || ''),
         ),
       );
 
-      /** 可提现用最近一笔已支付后的账户余额，对齐 Available to Withdraw */
-      const availableToWithdrawUsd = inferRewardooAvailableBalance(rows);
+      /**
+       * 可提现是 Commission Summary 里还没提现的金额（实机为 $4.11）。
+       * 不要把它写成 Payment in Progress。Summary 失败才回退账户余额。
+       */
+      const summaryAvailable = await this.resolveRewardooAvailable(token);
+      const availableToWithdrawUsd =
+        summaryAvailable != null ? summaryAvailable : inferRewardooAvailableBalance(rows);
 
       const paidTotal = roundMoney(
         payments.reduce(
@@ -887,13 +874,13 @@ export class CommissionPayoutService {
   }
 
   /**
-   * Rewardoo Payment in Progress。Summary 失败时不当成 0 去覆盖打款行里已有的在途。
+   * Rewardoo 可提现。Summary 失败时返回 null，改用打款行上的账户余额。
    */
-  private async resolveRewardooInProgress(token: string): Promise<number> {
+  private async resolveRewardooAvailable(token: string): Promise<number | null> {
     try {
-      return await fetchRewardooPaymentInProgress(token);
+      return await fetchRewardooAvailableToWithdraw(token);
     } catch {
-      return 0;
+      return null;
     }
   }
 

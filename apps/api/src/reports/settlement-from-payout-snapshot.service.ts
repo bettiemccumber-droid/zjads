@@ -10,6 +10,7 @@ import { canEditSettlementActualCommission } from './settlement-report-scope.uti
 import { SettlementReceivableFromOrdersService } from './settlement-receivable-from-orders.service';
 import {
   aggregatePayoutSnapshotForSettlement,
+  dropMisfiledRewardooInProgressLines,
   parsePayoutSnapshotPaymentsJson,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
@@ -124,7 +125,11 @@ export class SettlementFromPayoutSnapshotService {
         continue;
       }
 
-      const lines = parsePayoutSnapshotPaymentsJson(snap.paymentsJson);
+      const rawLines = parsePayoutSnapshotPaymentsJson(snap.paymentsJson);
+      const lines =
+        account.platform.code === 'rewardoo'
+          ? dropMisfiledRewardooInProgressLines(rawLines)
+          : rawLines;
       const agg = aggregatePayoutSnapshotForSettlement(lines, month);
       let receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
       const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
@@ -136,7 +141,7 @@ export class SettlementFromPayoutSnapshotService {
         const open =
           account.platform.code === 'rewardoo'
             ? rewardooOpenInProgressUsd({
-                lines,
+                lines: rawLines,
                 paymentInProgressUsd: Number(snap.paymentInProgressUsd),
                 availableToWithdrawUsd:
                   snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd),

@@ -297,8 +297,8 @@ export function inferRewardooAvailableBalance(rows: RewardooPaymentRow[]): numbe
 }
 
 /**
- * Commission Summary 里还没打上已支付提现单的金额（withdrawal_id 为空或 0）。
- * 对齐后台 Payment in Progress，不是 Available to Withdraw。
+ * Commission Summary 里还没绑上提现单的金额（withdrawal_id 为空或 0）。
+ * 实机对齐后台 Available to Withdraw（例如 $4.11），不是 Payment in Progress。
  */
 export function sumRewardooUnpaidCommissionSummary(rows: unknown[]): number {
   let sum = 0;
@@ -326,9 +326,9 @@ function shiftYmd(ymd: string, days: number): string {
 }
 
 /**
- * 拉取 Commission Summary，汇总尚未支付的提现，对齐后台 PAYMENT IN PROGRESS。
+ * 拉取 Commission Summary，汇总尚未提现的金额，对齐后台 Available to Withdraw。
  */
-export async function fetchRewardooPaymentInProgress(
+export async function fetchRewardooAvailableToWithdraw(
   apiToken: string,
   asOfYmd = new Date().toISOString().slice(0, 10),
   lookbackDays = 400,
@@ -336,17 +336,6 @@ export async function fetchRewardooPaymentInProgress(
   const begin = shiftYmd(asOfYmd, -Math.max(1, lookbackDays));
   const rows = await fetchRewardooCommissionSummaryPages(apiToken, begin, asOfYmd);
   return sumRewardooUnpaidCommissionSummary(rows);
-}
-
-/**
- * @deprecated 这个合计是 Payment in Progress，不是 Available。请用 {@link fetchRewardooPaymentInProgress}。
- */
-export async function fetchRewardooAvailableToWithdraw(
-  apiToken: string,
-  asOfYmd = new Date().toISOString().slice(0, 10),
-  lookbackDays = 400,
-): Promise<number> {
-  return fetchRewardooPaymentInProgress(apiToken, asOfYmd, lookbackDays);
 }
 
 /**

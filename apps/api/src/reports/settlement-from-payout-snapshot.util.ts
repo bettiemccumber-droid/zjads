@@ -128,9 +128,20 @@ export function aggregatePayoutSnapshotForSettlement(
 }
 
 /**
- * Rewardoo 当前在途金额。
- * 优先用快照上的 paymentInProgress。旧缓存把 Payment in Progress 误记在 available，
- * 且明细里没有任何在途行时，才用这笔可提现数字。已经有在途明细就不再用可提现。
+ * 没有 Payment ID 的在途行，是把可提现误写成 Payment in Progress 的那条，不能当在途。
+ */
+export function dropMisfiledRewardooInProgressLines(
+  lines: PayoutSnapshotPaymentLine[],
+): PayoutSnapshotPaymentLine[] {
+  return lines.filter(
+    (line) =>
+      String(line.paymentId ?? '').trim() || !isPayoutSnapshotReceivableStatus(line.status),
+  );
+}
+
+/**
+ * Rewardoo 当前在途金额。只用快照上的 paymentInProgress。
+ * 可提现（例如 $4.11）不是在途，不能拿来顶 Payment in Progress。
  */
 export function rewardooOpenInProgressUsd(input: {
   lines: PayoutSnapshotPaymentLine[];
@@ -138,15 +149,22 @@ export function rewardooOpenInProgressUsd(input: {
   availableToWithdrawUsd: number | null;
 }): number {
   const stored = Number(input.paymentInProgressUsd);
-  if (Number.isFinite(stored) && stored > 0) return Math.round(stored * 100) / 100;
-  const hasInProgressLine = input.lines.some((line) =>
-    isPayoutSnapshotReceivableStatus(line.status),
-  );
-  if (hasInProgressLine) return 0;
+  if (!Number.isFinite(stored) || stored <= 0) return 0;
   const available =
     input.availableToWithdrawUsd == null ? 0 : Number(input.availableToWithdrawUsd);
-  if (!Number.isFinite(available) || available <= 0) return 0;
-  return Math.round(available * 100) / 100;
+  if (Number.isFinite(available) && available > 0 && Math.abs(stored - available) < 0.009) {
+    return 0;
+  }
+  const onlyMisfiled = input.lines.some(
+    (line) =>
+      !String(line.paymentId ?? '').trim() &&
+      isPayoutSnapshotReceivableStatus(line.status) &&
+      Math.abs(Number(line.amountUsd) - stored) < 0.009,
+  );
+  if (onlyMisfiled && !input.lines.some((line) => String(line.paymentId ?? '').trim() && isPayoutSnapshotReceivableStatus(line.status))) {
+    return 0;
+  }
+  return Math.round(stored * 100) / 100;
 }
 
 /**

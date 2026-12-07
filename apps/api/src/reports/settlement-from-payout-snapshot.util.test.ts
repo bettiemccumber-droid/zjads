@@ -1,6 +1,7 @@
 import assert from 'assert';
 import {
   aggregatePayoutSnapshotForSettlement,
+  dropMisfiledRewardooInProgressLines,
   parsePayoutSnapshotPaymentsJson,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
@@ -76,14 +77,14 @@ assert.strictEqual(placed?.usdH2, 0);
 assert.strictEqual(placeOpenInProgressInMonth(608.17, '2026-11', '2026-12-05'), null);
 assert.strictEqual(placeOpenInProgressInMonth(0, '2026-12', '2026-12-05'), null);
 
-/** 旧缓存把 Payment in Progress 记在可提现，明细里没有在途行 */
+/** 可提现不是在途，即使缓存里有这笔也不进应收 */
 assert.strictEqual(
   rewardooOpenInProgressUsd({
     lines: [{ paidDate: '2026-11-23', requestDate: '2026-11-15', amountUsd: 186.83, status: 'withdrawn' }],
-    paymentInProgressUsd: 0,
-    availableToWithdrawUsd: 608.17,
+    paymentInProgressUsd: 4.11,
+    availableToWithdrawUsd: 4.11,
   }),
-  608.17,
+  0,
 );
 /** 已经有在途明细时，不再把 Available（例如 $4.11）算进应收 */
 assert.strictEqual(
@@ -101,6 +102,24 @@ assert.strictEqual(
     availableToWithdrawUsd: 4.11,
   }),
   608.17,
+);
+/** 误把可提现 $4.11 写成无单号的 processing，不能进应收 */
+const misfiled = [
+  { paymentId: '', paidDate: null, requestDate: '2026-12-07', amountUsd: 4.11, status: 'processing' },
+  { paymentId: '8248758', paidDate: '2026-11-23', requestDate: '2026-11-15', amountUsd: 186.83, status: 'withdrawn' },
+];
+assert.strictEqual(
+  rewardooOpenInProgressUsd({
+    lines: misfiled,
+    paymentInProgressUsd: 4.11,
+    availableToWithdrawUsd: 0,
+  }),
+  0,
+);
+assert.strictEqual(dropMisfiledRewardooInProgressLines(misfiled).length, 1);
+assert.strictEqual(
+  aggregatePayoutSnapshotForSettlement(dropMisfiledRewardooInProgressLines(misfiled), '2026-12').receivableH1,
+  0,
 );
 
 console.log('settlement-from-payout-snapshot.util.test.ts: ok');

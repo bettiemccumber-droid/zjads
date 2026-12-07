@@ -27,8 +27,7 @@ import { SettlementReceivableCommissionService } from './settlement-receivable-c
 import { persistPaymentHalvesByAccountOwner } from './settlement-commission-persist.util';
 import {
   linkbuxZeroAggregateHint,
-  shouldPersistPaymentSyncLine,
-  splitPaymentHalvesForPersist,
+  stashPaymentSyncHalves,
 } from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
 
@@ -198,16 +197,8 @@ export class SettlementLinkbuxPaymentsSyncService {
         if (!lineError && aggSum <= 0) {
           lineError = linkbuxZeroAggregateHint(month, fetchedRowCount, commissionRowCount);
         }
-
-        if (shouldPersistPaymentSyncLine(receivable, actual, fetchedRowCount)) {
-          const split = splitPaymentHalvesForPersist(receivable, actual);
-          if (split.receivable) receivableBatch[key] = split.receivable;
-          if (split.actual) actualBatch[key] = split.actual;
-          if (lineError && aggSum > 0) {
-            lineError = undefined;
-          }
-        } else if (!lineError) {
-          lineError = linkbuxZeroAggregateHint(month, fetchedRowCount, commissionRowCount);
+        if (!fetchError || aggSum > 0) {
+          stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
         }
 
         synced.push({

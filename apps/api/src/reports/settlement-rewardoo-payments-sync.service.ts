@@ -12,8 +12,7 @@ import { SettlementActualCommissionService } from './settlement-actual-commissio
 import { SettlementReceivableCommissionService } from './settlement-receivable-commission.service';
 import { persistPaymentHalvesByAccountOwner } from './settlement-commission-persist.util';
 import {
-  shouldPersistPaymentSyncLine,
-  splitPaymentHalvesForPersist,
+  stashPaymentSyncHalves,
   zeroAggregateHint,
 } from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
@@ -95,16 +94,8 @@ export class SettlementRewardooPaymentsSyncService {
         const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
         const aggSum =
           receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
-        let lineError: string | undefined;
-        if (!shouldPersistPaymentSyncLine(receivable, actual, rows.length)) {
-          lineError = zeroAggregateHint(month, rows.length);
-        } else if (aggSum <= 0 && rows.length > 0) {
-          lineError = zeroAggregateHint(month, rows.length);
-        } else {
-          const split = splitPaymentHalvesForPersist(receivable, actual);
-          if (split.receivable) receivableBatch[key] = split.receivable;
-          if (split.actual) actualBatch[key] = split.actual;
-        }
+        stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
+        const lineError = aggSum <= 0 ? zeroAggregateHint(month, rows.length) : undefined;
         synced.push({
           channelAccountId: account.id,
           displayName: account.displayName,

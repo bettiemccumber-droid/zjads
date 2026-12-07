@@ -11,10 +11,7 @@ import {
   aggregatePayoutSnapshotForSettlement,
   parsePayoutSnapshotPaymentsJson,
 } from './settlement-from-payout-snapshot.util';
-import {
-  shouldPersistPaymentSyncLine,
-  splitPaymentHalvesForPersist,
-} from './settlement-payment-sync-feedback.util';
+import { stashPaymentSyncHalves } from './settlement-payment-sync-feedback.util';
 
 export interface PayoutSnapshotImportLine {
   channelAccountId: number;
@@ -118,16 +115,19 @@ export class SettlementFromPayoutSnapshotService {
       const agg = aggregatePayoutSnapshotForSettlement(lines, month);
       const receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
       const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
-      /** 仅缺缓存或缓存同步失败算 error；本月金额为 0 不算失败 */
+      /**
+       * 缓存读取成功就写入在途应收，含 0，避免旧的订单账面留在应收里。
+       * 缓存报错且本月金额为 0 时不覆盖。
+       */
+      const monthSum = receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
+      const cacheFailedEmpty = Boolean(snap.lastError?.trim()) && monthSum <= 0;
       let lineError: string | undefined =
         snap.lastError?.trim()
           ? `打款缓存曾报错：${snap.lastError.trim().slice(0, 120)}`
           : undefined;
-      if (shouldPersistPaymentSyncLine(receivable, actual, lines.length)) {
-        const split = splitPaymentHalvesForPersist(receivable, actual);
-        if (split.receivable) receivableBatch[key] = split.receivable;
-        if (split.actual) actualBatch[key] = split.actual;
-        lineError = undefined;
+      if (!cacheFailedEmpty) {
+        stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
+        if (monthSum > 0) lineError = undefined;
       }
 
       synced.push({

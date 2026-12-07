@@ -11,6 +11,7 @@ import { monthToDateRange } from './settlement-monthly.util';
 import { SettlementActualCommissionService } from './settlement-actual-commission.service';
 import { SettlementReceivableCommissionService } from './settlement-receivable-commission.service';
 import { persistPaymentHalvesByAccountOwner } from './settlement-commission-persist.util';
+import { stashPaymentSyncHalves } from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
 
 export interface LinkhaitaoPaymentsSyncLineResult {
@@ -102,9 +103,8 @@ export class SettlementLinkhaitaoPaymentsSyncService {
         const receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
         const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
         const sum = receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
-        if (sum > 0) {
-          if (receivable.usdH1 + receivable.usdH2 > 0) receivableBatch[key] = receivable;
-          if (actual.usdH1 + actual.usdH2 > 0) actualBatch[key] = actual;
+        if (!lineError || sum > 0) {
+          stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
         }
         synced.push({
           channelAccountId: account.id,

@@ -130,8 +130,6 @@ interface PaymentsSyncPlatformResult {
 interface PaymentsSyncResult {
   month: string;
   source?: 'commission_payout_snapshot' | 'live_api';
-  /** 打款无应收时已用本月订单回填 */
-  receivableFromOrders?: boolean;
   /** 联盟实收为空时已用佣金打款缓存 Paid 补实收 */
   actualFromPayoutCache?: boolean;
   platforms: PaymentsSyncPlatformResult[];
@@ -171,7 +169,6 @@ function summarizePaymentsSync(result: PaymentsSyncResult): {
   const fromCache = result.source !== 'live_api' || result.actualFromPayoutCache;
   const sourceParts: string[] = [];
   if (result.actualFromPayoutCache) sourceParts.push('实收来自打款缓存 Paid');
-  if (result.receivableFromOrders) sourceParts.push('应收来自本月订单');
   if (!sourceParts.length) {
     sourceParts.push(fromCache && result.source !== 'live_api' ? '佣金打款缓存' : '按月打联盟');
   }
@@ -179,7 +176,7 @@ function summarizePaymentsSync(result: PaymentsSyncResult): {
   if (synced === 0 && failed === 0) {
     return { type: 'warning', text: '没有可同步的联盟账号打款数据' };
   }
-  if (failed > 0 && synced === 0 && !result.receivableFromOrders && !result.actualFromPayoutCache) {
+  if (failed > 0 && synced === 0 && !result.actualFromPayoutCache) {
     return {
       type: 'error',
       text: result.source !== 'live_api'
@@ -390,8 +387,8 @@ export default function SettlementClassicMonthlyPanel({
     setPaymentsSyncNote({
       type: 'info',
       text: companyWide
-        ? '正在为全员填入：只读佣金打款缓存 + 本月订单补应收（不打联盟）…'
-        : '正在填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单补…',
+        ? '正在为全员填入：只读佣金打款缓存里的在途应收和已付实收（不打联盟）…'
+        : '正在填入：应收取打款在途；实收优先佣金打款缓存，无该月 Paid 才打联盟…',
     });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
@@ -442,7 +439,7 @@ export default function SettlementClassicMonthlyPanel({
       });
       setPaymentsSyncNote({
         type: 'info',
-        text: '正在为全员填应收/实收（只读打款缓存 + 订单补应收，不打联盟）…',
+        text: '正在为全员填应收/实收（只读打款缓存里的在途和已付，不打联盟）…',
       });
     } else {
       setAdSpendSyncNote({ type: 'info', text: '正在同步 Google 广告费…' });
@@ -1302,7 +1299,7 @@ export default function SettlementClassicMonthlyPanel({
             title={
               isAdmin && scopeUserId == null
                 ? '全公司：跳过 Google 广告费 API（沿用库内），只快填全员应收/实收；广告费请点「同步广告费」或选员工'
-                : '同步 Google 广告费；实收先读佣金打款缓存，无该月 Paid 才打联盟；应收按本月订单补'
+                : '同步 Google 广告费；应收取打款在途；实收先读佣金打款缓存，无该月 Paid 才打联盟'
             }
           >
             <Button
@@ -1319,8 +1316,8 @@ export default function SettlementClassicMonthlyPanel({
           <Tooltip
             title={
               isAdmin && scopeUserId == null
-                ? '全公司：只读佣金打款缓存 + 订单补应收，绝不打联盟；缺实收请先在「佣金打款」同步，或改选员工'
-                : '实收默认取佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单（与账期同月）补'
+                ? '全公司：只读佣金打款缓存里的在途应收和已付实收，绝不打联盟；缺数据请先在「佣金打款」同步，或改选员工'
+                : '应收取打款在途（没有在途就是 0）；实收默认取佣金打款缓存，无该月 Paid 才打联盟'
             }
           >
             <Button
@@ -1654,7 +1651,7 @@ export default function SettlementClassicMonthlyPanel({
                     </tr>
                     <tr className="sr-row-recv">
                       <td rowSpan={3} className="sr-group sr-group-recv sr-sticky-left">
-                        <Tooltip title="尚未按打款日入账的可收佣金。联盟有申请/在途时用那笔；否则按本月订单（下单日，approved+pending，与账期同月）拆上下半月。不是银行到账。">
+                        <Tooltip title="打款单里还没到账的在途佣金（Pending / In Progress / Unpaid），按申请日拆上下半月。没有在途就是 $0，不是订单账面。">
                           <span>
                             应收佣金
                             <br />
@@ -1738,7 +1735,7 @@ export default function SettlementClassicMonthlyPanel({
           </Spin>
           <p className="sr-tip">
             <strong>账期</strong>是下单月佣金；<strong>失效</strong>是拒付。
-            <strong>应收</strong>优先联盟在途申请；没有则按本月订单（与账期同月，不含拒付）回填。
+            <strong>应收</strong>是打款在途，没有在途就是 $0。
             <strong>实收</strong>按打款日归月：该月没 Paid 就是 $0。
             全公司默认「汇总」按员工收拢；「细分」才展开各渠道。浅色为空、深色为有数；改数请切细分或选员工。收款人见{' '}
             <Link to="/channel-accounts">平台账号</Link>。

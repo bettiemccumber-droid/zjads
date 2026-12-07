@@ -9,7 +9,6 @@ import { SettlementPartnermaticPaymentsSyncService } from './settlement-partnerm
 import { SettlementRewardooPaymentsSyncService } from './settlement-rewardoo-payments-sync.service';
 import { SettlementUltrainfluencePaymentsSyncService } from './settlement-ultrainfluence-payments-sync.service';
 import { SettlementFromPayoutSnapshotService } from './settlement-from-payout-snapshot.service';
-import { SettlementReceivableFromOrdersService } from './settlement-receivable-from-orders.service';
 
 export interface AllPaymentsSyncPlatformLine {
   displayName: string;
@@ -23,8 +22,6 @@ export interface AllPaymentsSyncResult {
   month: string;
   /** commission_payout_snapshot=读佣金打款缓存；live_api=再打联盟 */
   source: 'commission_payout_snapshot' | 'live_api';
-  /** 打款无应收时，已用本月订单（下单日）回填应收 */
-  receivableFromOrders?: boolean;
   /** 联盟实收为空时，已用佣金打款缓存 Paid 补实收 */
   actualFromPayoutCache?: boolean;
   platforms: Array<{
@@ -36,13 +33,13 @@ export interface AllPaymentsSyncResult {
 }
 
 /**
- * 结算应收/实收同步：默认读「佣金打款」缓存；无该月数据再打联盟；仍无应收则按下单日订单兜底。
+ * 结算应收/实收同步：默认读「佣金打款」缓存；无该月实收再打联盟。
+ * 应收只取打款在途（Pending / In Progress / Unpaid），不用订单账面代替。
  */
 @Injectable()
 export class SettlementAllPaymentsSyncService {
   constructor(
     private readonly fromSnapshot: SettlementFromPayoutSnapshotService,
-    private readonly receivableFromOrders: SettlementReceivableFromOrdersService,
     private readonly rewardoo: SettlementRewardooPaymentsSyncService,
     private readonly linkbux: SettlementLinkbuxPaymentsSyncService,
     private readonly linkhaitao: SettlementLinkhaitaoPaymentsSyncService,
@@ -96,8 +93,6 @@ export class SettlementAllPaymentsSyncService {
       };
     }
 
-    /** 每次核算末尾用本月订单补应收（本地库，不打联盟） */
-    result = await this.applyReceivableFromOrdersFallback(user, month, queryUserId, result);
     return result;
   }
 
@@ -205,43 +200,6 @@ export class SettlementAllPaymentsSyncService {
 
     return { month, source: 'live_api', platforms };
   }
-
-  /**
-   * 打款侧无应收金额时仍会调用：用本月订单（下单日）回填应收，并合并进返回结果供前端提示。
-   */
-  private async applyReceivableFromOrdersFallback(
-    user: AuthUser,
-    month: string,
-    queryUserId: number | undefined,
-    base: AllPaymentsSyncResult,
-  ): Promise<AllPaymentsSyncResult> {
-    const filled = await this.receivableFromOrders.fillForMonth(user, month, queryUserId);
-    if (filled.filledAccounts <= 0 || filled.receivableUsd <= 0) {
-      return base;
-    }
-
-    /** 附加一行汇总，供前端提示；单元格数据已写入应收表 */
-    return {
-      ...base,
-      receivableFromOrders: true,
-      platforms: [
-        ...base.platforms,
-        {
-          platform: 'orders_book',
-          synced: filled.filledAccounts,
-          failed: 0,
-          lines: [
-            {
-              displayName: '订单下单日回填应收',
-              affiliateAlias: 'orders',
-              receivableUsd: filled.receivableUsd,
-              actualUsd: 0,
-            },
-          ],
-        },
-      ],
-    };
-  }
 }
 
 /**
@@ -252,16 +210,6 @@ function sumPaymentsUsd(result: AllPaymentsSyncResult): number {
   for (const p of result.platforms) {
     for (const line of p.lines) {
       sum += Number(line.receivableUsd || 0) + Number(line.actualUsd || 0);
-    }
-  }
-  return Math.round(sum * 100) / 100;
-}
-
-function sumReceivableUsd(result: AllPaymentsSyncResult): number {
-  let sum = 0;
-  for (const p of result.platforms) {
-    for (const line of p.lines) {
-      sum += Number(line.receivableUsd || 0);
     }
   }
   return Math.round(sum * 100) / 100;

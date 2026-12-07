@@ -18,7 +18,8 @@ export interface ReceivableFromOrdersResult {
 }
 
 /**
- * 打款无应收时：用本月订单（下单日）回填结算应收，与账期同月。
+ * 用本月订单（下单日）汇总 approved+pending。
+ * 结算同步不再调用：应收只认打款在途，不能拿订单账面顶上。
  */
 @Injectable()
 export class SettlementReceivableFromOrdersService {

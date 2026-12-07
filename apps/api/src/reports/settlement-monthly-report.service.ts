@@ -177,7 +177,7 @@ export class SettlementMonthlyReportService {
       '应收/实收来自各平台 Payment API 同步或手工录入；全公司视图展示全部员工渠道列并汇总已保存数据。',
       '管理员在「全公司」可一键核算/同步全员；按员工查看时只核算该员工。',
       '广告费以 Google Ads API 为主（「同步广告费」/「一键核算」）；无权限 MCC 沿用 Sheet。多 MCC 会尽量按 Google 连接自动绑定子账号。',
-      '实收默认从「佣金打款」缓存按 Paid 填入（快）；缓存无该月打款时才打联盟。应收无打款在途时按本月订单（下单日）补。账期/失效来自订单库。',
+      '实收默认从「佣金打款」缓存按 Paid 填入（快）；缓存无该月打款时才打联盟。应收只取打款在途（Pending / In Progress / Unpaid），没有在途就是 0。账期/失效来自订单库。',
       '佣金列按平台渠道账号拆分（同 alias 多账号显示 RW1/RW2 等）。',
       '补充金额与「广告费可改」可保存；未保存时广告费等于库内（API/Sheet）汇总。',
       'CNY 折算按页头汇率：若配置了 SETTLEMENT_USD_CNY_RATE 用公司结算价，否则用公开中间价；可点刷新。',
@@ -249,7 +249,13 @@ export class SettlementMonthlyReportService {
       { actualHalves: actualHalvesYear, receivableHalves: {} },
     );
 
-    const monthlyRows = await this.buildYearlyMonthlyRows(ownerIds, year, startDate, endDate);
+    const monthlyRows = await this.buildYearlyMonthlyRows(
+      ownerIds,
+      year,
+      startDate,
+      endDate,
+      scopeKey,
+    );
     const yearTotal = this.sumYearlyMonthRows(monthlyRows);
 
     const bookRow = matrixRows.find((r) => r.rowKey === 'book');
@@ -258,7 +264,7 @@ export class SettlementMonthlyReportService {
     const actualTotal = actualRow?.totalUsd ?? 0;
 
     const notes: string[] = [
-      '月度行：账面/失效按 orderDate 所在月；应收按 confirmDate（无则 orderDate）所在月汇总。',
+      '月度行：账面/失效按 orderDate 所在月；应收是各月已保存的打款在途，不是订单账面。',
       '年度合计与下方佣金矩阵为整年口径，与月度行之和一致。',
       '实收佣金为各月已保存实收之和；请在月度报表中录入。',
     ];
@@ -498,6 +504,7 @@ export class SettlementMonthlyReportService {
     year: string,
     startDate: string,
     endDate: string,
+    reportScopeKey: string,
   ): Promise<SettlementYearlyMonthRow[]> {
     const monthKeys = Array.from({ length: 12 }, (_, i) => {
       const mm = String(i + 1).padStart(2, '0');
@@ -529,7 +536,7 @@ export class SettlementMonthlyReportService {
 
       const accounts = await this.prisma.channelAccount.findMany({
         where: { ownerUserId: { in: ownerIds }, isActive: true },
-        select: { id: true },
+        select: { id: true, ownerUserId: true },
       });
       const accountIds = accounts.map((a) => a.id);
       if (accountIds.length) {
@@ -542,7 +549,6 @@ export class SettlementMonthlyReportService {
           select: {
             commission: true,
             orderDate: true,
-            confirmDate: true,
             normalizedStatus: true,
             rawPayload: true,
           },
@@ -554,12 +560,28 @@ export class SettlementMonthlyReportService {
             bookByMonth[orderKey] = (bookByMonth[orderKey] ?? 0) + Number(o.commission);
             rejectedByMonth[orderKey] = (rejectedByMonth[orderKey] ?? 0) + buckets.rejected;
           }
-          const bucketDate = o.confirmDate ?? o.orderDate;
-          const recvKey = utcMonthKey(bucketDate);
-          if (recvKey.startsWith(`${year}-`)) {
-            recvByMonth[recvKey] =
-              (recvByMonth[recvKey] ?? 0) + roundMoney(buckets.approved + buckets.pending);
+        }
+
+        const scopeKeys = buildScopeKeysForCommissionLoad(reportScopeKey, ownerIds);
+        const recvSaved = await this.prisma.settlementReceivableCommission.findMany({
+          where: {
+            scopeKey: { in: scopeKeys },
+            month: { gte: `${year}-01`, lte: `${year}-12` },
+          },
+        });
+        for (const month of monthKeys) {
+          const monthRows = recvSaved.filter((row) => row.month === month);
+          let sum = 0;
+          for (const account of accounts) {
+            const half = pickCommissionHalfForAccount(
+              monthRows,
+              account.id,
+              account.ownerUserId,
+              reportScopeKey,
+            );
+            sum += half.usdH1 + half.usdH2;
           }
+          recvByMonth[month] = sum;
         }
       }
     }

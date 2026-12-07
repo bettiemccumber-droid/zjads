@@ -3,6 +3,7 @@ import {
   aggregateLinkbuxActualCommissionsForSettlement,
   aggregateLinkbuxReceivableCommissionsForSettlement,
   aggregateLinkbuxReceivableUnpaidByPaymentId,
+  collectLinkbuxOpenPaymentBatches,
   sumLinkbuxAvailableToWithdraw,
   type LinkbuxMerchantCommissionRow,
 } from './linkbux-payment-details.util';
@@ -59,6 +60,20 @@ function runTests() {
     month,
   );
   assert.equal(batch.receivableH1, 1155.6);
+
+  const open = collectLinkbuxOpenPaymentBatches(
+    [
+      { sale_comm: '2000', payment_id: 18667, paid_date: null, settlement_date: '2026-11-02' },
+      { sale_comm: '957.62', payment_id: 18667, paid_date: null, settlement_date: '2026-11-20' },
+      { sale_comm: '10', payment_id: null, paid_date: null },
+      { sale_comm: '3112.93', payment_id: 18398, paid_date: '2026-10-20' },
+    ],
+    '2026-12-07',
+  );
+  assert.equal(open.length, 1);
+  assert.equal(open[0].paymentId, '18667');
+  assert.equal(open[0].amountUsd, 2957.62);
+  assert.equal(open[0].requestDate, '2026-12-07');
 
   assert.equal(
     sumLinkbuxAvailableToWithdraw([

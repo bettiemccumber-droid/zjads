@@ -59,6 +59,19 @@ function runTests() {
   assert.equal(onHold.payments.length, 2);
   assert.equal(onHold.payments.every((p) => p.paidDate == null), true);
 
+  /** 状态文案对不上已付/在途词表时，付款单也不能丢掉 */
+  const odd = splitNetworkV2SummaryForPayout([
+    {
+      payment_id: 18667,
+      amount: 2957.62,
+      status: 'Submitted',
+      request_date: '2026-12-07',
+    },
+  ]);
+  assert.equal(odd.paymentInProgressUsd, 2957.62);
+  assert.equal(odd.paidTotalUsd, 0);
+  assert.equal(odd.payments.length, 1);
+
   /** 没发起提现：已核准未付留在可提现，在途是 0 */
   const cg = classifyV2UnpaidBalance(0, 94.85);
   assert.equal(cg.availableUsd, 94.85);

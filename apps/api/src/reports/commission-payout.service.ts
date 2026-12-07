@@ -5,6 +5,7 @@ import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
 import {
   dedupeLinkbuxMerchantCommissionRows,
   fetchLinkbuxAvailableToWithdraw,
+  fetchLinkbuxOpenPaymentBatches,
   fetchLinkbuxMerchantCommissions,
   fetchLinkbuxMerchantCommissionsByPaidDate,
   fetchLinkbuxMerchantCommissionsByPaymentId,
@@ -31,13 +32,21 @@ import {
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
 import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
+import { fetchPartnermaticPaymentDetailsByValidationDate } from '../collectors/partnermatic-payment-details.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
+import { fetchUltrainfluencePaymentDetailsByValidationDate } from '../collectors/ultrainfluence-payment-details.util';
 import { fetchFamestaPaymentSummary } from '../collectors/famesta-payments.util';
+import { fetchFamestaPaymentDetailsByValidationDate } from '../collectors/famesta-payment-details.util';
 import { fetchCollabglowPaymentSummary } from '../collectors/collabglow-payments.util';
+import { fetchCollabglowPaymentDetailsByValidationDate } from '../collectors/collabglow-payment-details.util';
 import { fetchBrandsparkhubPaymentSummary } from '../collectors/brandsparkhub-payments.util';
+import { fetchBrandsparkhubPaymentDetailsByValidationDate } from '../collectors/brandsparkhub-payment-details.util';
 import { fetchLinkhaitaoPaymentSummary } from '../collectors/linkhaitao-payments.util';
+import { fetchLinkhaitaoPaymentDetailsByValidationDate } from '../collectors/linkhaitao-payment-details.util';
+import { collectNetworkV2OpenPaymentBatches } from '../collectors/network-v2-payment-details.util';
 import {
   classifyV2UnpaidBalance,
+  isNetworkV2SummaryActualStatus,
   splitNetworkV2SummaryForPayout,
   type NetworkV2PaymentSummaryRow,
 } from '../collectors/network-v2-payment-summary.util';
@@ -660,8 +669,8 @@ export class CommissionPayoutService {
 
   /**
    * V2 系（PM/UI/LH/FS/CG/BSH）Payment Summary → 打款列表。
-   * 在途只认列表里的 Pending / On Hold / Payment in Progress。
-   * 没发起提现的已核准余额记可提现。
+   * 在途：列表里未付的提现，以及明细里已有纯数字提现单号、还没有 paid_date 的批次。
+   * 没发起提现、没有提现单号的已核准余额记可提现。
    */
   private async buildNetworkV2SummaryAccountLatest(
     code: CommissionPayoutPlatform,
@@ -695,11 +704,41 @@ export class CommissionPayoutService {
       const rangeBegin = shiftDays(today, -400);
       const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
       const split = splitNetworkV2SummaryForPayout(rows);
+      const payments = [...split.payments];
+      let paymentInProgressUsd = split.paymentInProgressUsd;
+      /**
+       * Summary 按付款日过滤时会丢掉还没有 paid_date 的提现。
+       * 明细里已经写上提现单号、却还没打款的，补进在途。
+       */
+      try {
+        const detailRows = await this.fetchV2ValidationDetails(code, token, rangeBegin, today);
+        const paidIds = payments
+          .filter((line) => isNetworkV2SummaryActualStatus(line.status))
+          .map((line) => line.paymentId);
+        const openBatches = collectNetworkV2OpenPaymentBatches(detailRows, paidIds, today);
+        const seen = new Set(payments.map((line) => line.paymentId).filter(Boolean));
+        for (const batch of openBatches) {
+          if (seen.has(batch.paymentId)) continue;
+          seen.add(batch.paymentId);
+          paymentInProgressUsd += batch.amountUsd;
+          payments.push({
+            paymentId: batch.paymentId,
+            paidDate: null,
+            requestDate: batch.requestDate || today,
+            amountUsd: batch.amountUsd,
+            status: 'In Progress',
+            type: '—',
+          });
+        }
+        paymentInProgressUsd = roundMoney(paymentInProgressUsd);
+      } catch {
+        /* 明细失败时保留 Summary 里已经拿到的在途 */
+      }
       const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,
         split.paidTotalUsd,
       );
-      const classified = classifyV2UnpaidBalance(split.paymentInProgressUsd, unpaidApproved);
+      const classified = classifyV2UnpaidBalance(paymentInProgressUsd, unpaidApproved);
 
       return {
         channelAccountId: account.id,
@@ -709,7 +748,7 @@ export class CommissionPayoutService {
         paymentInProgressUsd: classified.inProgressUsd,
         paidInMonthUsd: split.paidTotalUsd,
         paidInWindowUsd: split.paidTotalUsd,
-        payments: split.payments,
+        payments,
         orderSide: emptyOrderSide(),
       };
     } catch (err) {
@@ -743,6 +782,32 @@ export class CommissionPayoutService {
     const paid = Number.isFinite(paidTotalUsd) ? paidTotalUsd : 0;
     if (!Number.isFinite(approved)) return 0;
     return roundMoney(Math.max(0, approved - paid));
+  }
+
+  /**
+   * 按批准日拉 Payment Detail。必须同时带付款日，否则接口 30220。
+   */
+  private fetchV2ValidationDetails(
+    code: CommissionPayoutPlatform,
+    token: string,
+    begin: string,
+    end: string,
+  ) {
+    switch (code) {
+      case 'linkhaitao':
+        return fetchLinkhaitaoPaymentDetailsByValidationDate(token, begin, end);
+      case 'ultrainfluence':
+        return fetchUltrainfluencePaymentDetailsByValidationDate(token, begin, end);
+      case 'famesta':
+        return fetchFamestaPaymentDetailsByValidationDate(token, begin, end);
+      case 'collabglow':
+        return fetchCollabglowPaymentDetailsByValidationDate(token, begin, end);
+      case 'brandsparkhub':
+        return fetchBrandsparkhubPaymentDetailsByValidationDate(token, begin, end);
+      case 'partnermatic':
+      default:
+        return fetchPartnermaticPaymentDetailsByValidationDate(token, begin, end);
+    }
   }
 
   private fetchV2PaymentSummary(
@@ -1050,7 +1115,36 @@ export class CommissionPayoutService {
         paymentInProgressUsd = roundMoney(cards.paymentInProgressUsd);
       }
 
-      const paidTotal = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
+      /**
+       * 按 paid_date 拉不到 In Progress。有 payment_id、没有 paid_date 的明细才是已发起的提现。
+       */
+      try {
+        const openBatches = await fetchLinkbuxOpenPaymentBatches(token, today);
+        const seen = new Set(payments.map((p) => p.paymentId).filter(Boolean));
+        let openSum = 0;
+        for (const batch of openBatches) {
+          openSum += batch.amountUsd;
+          if (seen.has(batch.paymentId)) continue;
+          payments.push({
+            paymentId: batch.paymentId,
+            paidDate: null,
+            requestDate: batch.requestDate || today,
+            amountUsd: batch.amountUsd,
+            status: 'In Progress',
+            type: '—',
+          });
+        }
+        openSum = roundMoney(openSum);
+        if (openSum > paymentInProgressUsd) paymentInProgressUsd = openSum;
+      } catch {
+        /* 在途批次失败不影响已付列表 */
+      }
+
+      const paidTotal = roundMoney(
+        payments
+          .filter((p) => !linkbuxIsPendingPaymentStatus(p.status))
+          .reduce((s, p) => s + p.amountUsd, 0),
+      );
 
       if (detailError && payments.length === 0 && paidTotal <= 0) {
         return {

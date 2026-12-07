@@ -37,10 +37,59 @@ export function parseNetworkV2Ymd(raw: string | null | undefined): string | null
 
 /**
  * 仅 paid_date 表示已实收。
- * LH 等后台 Payment History 的 payment_id 为佣金批次号，Withdrawal 为空仍属可提现应收。
+ * 纯数字 payment_id 与 Payment Summary 的提现单号相同；没有单号的未付行仍是可提现。
  */
 export function isNetworkV2PaidRow(row: NetworkV2PaymentDetailRow): boolean {
   return Boolean(parseNetworkV2Ymd(row.paid_date));
+}
+
+/** Payment Summary 上的提现单号是纯数字。哈希批次号不是提现。 */
+export function isNetworkV2WithdrawalPaymentId(id: unknown): boolean {
+  const s = String(id ?? '').trim();
+  return /^\d+$/.test(s) && s !== '0';
+}
+
+/** 已进入提现、尚未打款的一笔 */
+export interface NetworkV2OpenPaymentBatch {
+  paymentId: string;
+  amountUsd: number;
+  /** 明细没有提现申请日时用同步日，避免把当前在途灌进历史月 */
+  requestDate: string;
+}
+
+/**
+ * 有纯数字提现单号、且没有 paid_date 的明细，按单号合成在途。
+ * 没有单号的未付（还没发起提现）不在这里。已出现在已付列表里的单号也不重复计入。
+ */
+export function collectNetworkV2OpenPaymentBatches(
+  rows: NetworkV2PaymentDetailRow[],
+  paidPaymentIds: Iterable<string>,
+  asOfYmd: string,
+): NetworkV2OpenPaymentBatch[] {
+  const paid = new Set(
+    [...paidPaymentIds].map((id) => String(id).trim()).filter((id) => id.length > 0),
+  );
+  const seen = new Set<string>();
+  const byId = new Map<string, number>();
+  for (const row of rows) {
+    if (isNetworkV2PaidRow(row)) continue;
+    const id = String(row.payment_id ?? '').trim();
+    if (!isNetworkV2WithdrawalPaymentId(id) || paid.has(id)) continue;
+    const amount = parseNetworkV2Money(row.amount);
+    if (amount <= 0) continue;
+    const dedupe =
+      String(row.sign_id ?? '').trim() ||
+      `${row.settlement_id ?? ''}|${id}|${amount}|${row.validation_date ?? ''}|${row.date ?? ''}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    byId.set(id, (byId.get(id) ?? 0) + amount);
+  }
+  const requestDate = /^\d{4}-\d{2}-\d{2}/.test(asOfYmd) ? asOfYmd.slice(0, 10) : '';
+  return [...byId.entries()].map(([paymentId, amount]) => ({
+    paymentId,
+    amountUsd: Math.round(amount * 100) / 100,
+    requestDate,
+  }));
 }
 
 /**

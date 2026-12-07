@@ -146,7 +146,16 @@ export async function fetchNetworkV2PaymentSummaryForRange(
 ): Promise<NetworkV2PaymentSummaryRow[]> {
   const variants: Record<string, string>[] = [
     { paidDateBegin: rangeBegin, paidDateEnd: rangeEnd },
-    { requestDateBegin: rangeBegin, requestDateEnd: rangeEnd },
+    /**
+     * 只传申请日会 30220（必须带付款日）。
+     * 付款日放宽后仍带申请日，已发起、还没 paid_date 的提现才不会被付款日滤掉。
+     */
+    {
+      paidDateBegin: '2000-01-01',
+      paidDateEnd: '2099-12-31',
+      requestDateBegin: rangeBegin,
+      requestDateEnd: rangeEnd,
+    },
     { paidDateBegin: '2000-01-01', paidDateEnd: rangeEnd },
   ];
 
@@ -244,7 +253,17 @@ export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[
     if (amount <= 0) continue;
     const status = String(row.status ?? '').trim();
 
-    if (isNetworkV2SummaryReceivableStatus(status)) {
+    const rejected =
+      status.toLowerCase().includes('reject') ||
+      status.toLowerCase().includes('cancel') ||
+      status.toLowerCase() === 'failed';
+    if (rejected) continue;
+
+    /**
+     * 付款列表里的一行就是一笔提现。
+     * 不是已付、也不是拒绝的，都算在途，不能因为状态文案对不上就丢掉。
+     */
+    if (!isNetworkV2SummaryActualStatus(status)) {
       paymentInProgressUsd += amount;
       payments.push({
         paymentId: row.payment_id != null ? String(row.payment_id) : '',
@@ -256,7 +275,6 @@ export function splitNetworkV2SummaryForPayout(rows: NetworkV2PaymentSummaryRow[
       });
       continue;
     }
-    if (!isNetworkV2SummaryActualStatus(status)) continue;
 
     payments.push({
       paymentId: row.payment_id != null ? String(row.payment_id) : '',

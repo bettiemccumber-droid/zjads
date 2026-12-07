@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   aggregateNetworkV2PaymentDetailsForSettlement,
+  collectNetworkV2OpenPaymentBatches,
   type NetworkV2PaymentDetailRow,
 } from './network-v2-payment-details.util';
 
@@ -31,6 +32,27 @@ function runTests() {
 
   const nov = aggregateNetworkV2PaymentDetailsForSettlement([], validationRows, '2026-11');
   assert.equal(nov.receivableH1, 14.89);
+
+  const open = collectNetworkV2OpenPaymentBatches(
+    [
+      { amount: 200, payment_id: 8247606, paid_date: null, sign_id: 'w1' },
+      { amount: 111.55, payment_id: 8247606, paid_date: null, sign_id: 'w2' },
+      { amount: 94.85, payment_id: null, paid_date: null, sign_id: 'avail' },
+      {
+        amount: 14.89,
+        payment_id: 'dfd2613284278d9320261102',
+        paid_date: null,
+        sign_id: 'hash',
+      },
+      { amount: 50, payment_id: 8246417, paid_date: null, sign_id: 'already-paid' },
+    ],
+    ['8246417'],
+    '2026-12-07',
+  );
+  assert.equal(open.length, 1);
+  assert.equal(open[0].paymentId, '8247606');
+  assert.equal(open[0].amountUsd, 311.55);
+  assert.equal(open[0].requestDate, '2026-12-07');
 
   console.log('linkhaitao-payment-details.util.test.ts: ok');
 }

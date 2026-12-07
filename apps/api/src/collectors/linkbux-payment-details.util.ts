@@ -395,6 +395,69 @@ export async function fetchLinkbuxAvailableToWithdraw(
   return sumLinkbuxAvailableToWithdraw(dedupeLinkbuxMerchantCommissionRows(all));
 }
 
+/** 已进入提现批次、尚未打款的一笔（后台 Payment in Progress） */
+export interface LinkbuxOpenPaymentBatch {
+  paymentId: string;
+  amountUsd: number;
+  /** 渠道明细没有提现申请日，用同步日，避免把当前在途灌进历史结算月 */
+  requestDate: string;
+}
+
+/**
+ * 有 payment_id 且没有 paid_date 的明细，按提现单号合成在途。
+ * 没有 payment_id 的可提现不在这里。
+ */
+export function collectLinkbuxOpenPaymentBatches(
+  rows: LinkbuxMerchantCommissionRow[],
+  asOfYmd: string,
+): LinkbuxOpenPaymentBatch[] {
+  const byId = new Map<string, number>();
+  for (const row of rows) {
+    if (!hasPendingPaymentId(row) || isPaid(row)) continue;
+    const amount = parseMoney(row.sale_comm);
+    if (amount <= 0) continue;
+    const id = String(row.payment_id).trim();
+    byId.set(id, (byId.get(id) ?? 0) + amount);
+  }
+  const requestDate = /^\d{4}-\d{2}-\d{2}/.test(asOfYmd) ? asOfYmd.slice(0, 10) : '';
+  return [...byId.entries()].map(([paymentId, amount]) => ({
+    paymentId,
+    amountUsd: Math.round(amount * 100) / 100,
+    requestDate,
+  }));
+}
+
+/**
+ * 按 validation 窗口分片拉取尚未打款、但已经有 payment_id 的提现批次。
+ * 按 paid_date 拉的明细不含这些行。
+ */
+export async function fetchLinkbuxOpenPaymentBatches(
+  token: string,
+  asOfYmd = new Date().toISOString().slice(0, 10),
+  lookbackDays = 400,
+): Promise<LinkbuxOpenPaymentBatch[]> {
+  const end = new Date(`${asOfYmd}T00:00:00.000Z`);
+  const begin = new Date(end);
+  begin.setUTCDate(begin.getUTCDate() - Math.max(1, lookbackDays));
+  const all: LinkbuxMerchantCommissionRow[] = [];
+  let cursor = new Date(`${begin.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const endDate = new Date(`${asOfYmd}T00:00:00.000Z`);
+  while (cursor <= endDate) {
+    const chunkEnd = new Date(cursor);
+    chunkEnd.setUTCDate(chunkEnd.getUTCDate() + 61);
+    if (chunkEnd > endDate) chunkEnd.setTime(endDate.getTime());
+    const rows = await fetchLinkbuxMerchantCommissions(
+      token,
+      cursor.toISOString().slice(0, 10),
+      chunkEnd.toISOString().slice(0, 10),
+    );
+    all.push(...rows);
+    cursor = new Date(chunkEnd);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return collectLinkbuxOpenPaymentBatches(dedupeLinkbuxMerchantCommissionRows(all), asOfYmd);
+}
+
 /**
  * 按 payment_id 汇总未付明细（整笔 Pending 批次金额，与后台 Payment 列表对齐）
  */

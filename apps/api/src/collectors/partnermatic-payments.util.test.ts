@@ -59,16 +59,14 @@ function runTests() {
   assert.equal(onHold.payments.length, 2);
   assert.equal(onHold.payments.every((p) => p.paidDate == null), true);
 
-  /** PartnerMatic：列表只有已支付时，已核准未付是 Payment in Progress，可提现是 0 */
-  const pm = classifyV2UnpaidBalance(0, 622.42);
-  assert.equal(pm.availableUsd, 0);
-  assert.equal(pm.inProgressUsd, 622.42);
-  assert.equal(pm.extraInProgressUsd, 622.42);
-  /** 列表里已有 On Hold 时，不再把同一笔未付再加一次 */
+  /** 没发起提现：已核准未付留在可提现，在途是 0 */
+  const cg = classifyV2UnpaidBalance(0, 94.85);
+  assert.equal(cg.availableUsd, 94.85);
+  assert.equal(cg.inProgressUsd, 0);
+  /** 列表里已有 On Hold，这笔才是在途，不再重复进可提现 */
   const lh = classifyV2UnpaidBalance(311.55, 311.55);
   assert.equal(lh.availableUsd, 0);
   assert.equal(lh.inProgressUsd, 311.55);
-  assert.equal(lh.extraInProgressUsd, 0);
 
   console.log('partnermatic-payments.util.test.ts: ok');
 }

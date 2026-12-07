@@ -211,24 +211,20 @@ export interface NetworkV2PayoutPaymentLine {
 }
 
 /**
- * 付款列表没有在途行时，已核准未付就是后台 Payment in Progress，不是可提现。
- * 列表里已经有在途时，多出来的未付才留给可提现。
+ * 在途只认付款列表里的 Pending / On Hold / Payment in Progress。
+ * 没发起提现时，已核准未付仍是可提现，不能挪到在途。
  */
 export function classifyV2UnpaidBalance(
   rowInProgressUsd: number,
   unpaidApprovedUsd: number,
-): { availableUsd: number; inProgressUsd: number; extraInProgressUsd: number } {
+): { availableUsd: number; inProgressUsd: number } {
   const round = (n: number) => Math.round(n * 100) / 100;
   const inRows = round(Math.max(0, Number(rowInProgressUsd) || 0));
   const unpaid = round(Math.max(0, Number(unpaidApprovedUsd) || 0));
-  const gap = round(unpaid - inRows);
-  if (gap > 0 && inRows <= 0) {
-    return { availableUsd: 0, inProgressUsd: unpaid, extraInProgressUsd: gap };
-  }
+  const available = round(unpaid - inRows);
   return {
-    availableUsd: gap > 0 ? gap : 0,
+    availableUsd: available > 0 ? available : 0,
     inProgressUsd: inRows,
-    extraInProgressUsd: 0,
   };
 }
 

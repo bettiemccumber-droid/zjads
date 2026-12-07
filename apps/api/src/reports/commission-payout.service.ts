@@ -660,8 +660,8 @@ export class CommissionPayoutService {
 
   /**
    * V2 系（PM/UI/LH/FS/CG/BSH）Payment Summary → 打款列表。
-   * 在途：列表里的 Pending / On Hold / Payment in Progress。
-   * 列表只有已支付行时，已核准未付记在途（后台 Payment in Progress），可提现为 0。
+   * 在途只认列表里的 Pending / On Hold / Payment in Progress。
+   * 没发起提现的已核准余额记可提现。
    */
   private async buildNetworkV2SummaryAccountLatest(
     code: CommissionPayoutPlatform,
@@ -695,22 +695,11 @@ export class CommissionPayoutService {
       const rangeBegin = shiftDays(today, -400);
       const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
       const split = splitNetworkV2SummaryForPayout(rows);
-      const payments = [...split.payments];
       const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,
         split.paidTotalUsd,
       );
       const classified = classifyV2UnpaidBalance(split.paymentInProgressUsd, unpaidApproved);
-      if (classified.extraInProgressUsd > 0) {
-        payments.push({
-          paymentId: '',
-          paidDate: null,
-          requestDate: today,
-          amountUsd: classified.extraInProgressUsd,
-          status: 'processing',
-          type: 'Payment in Progress',
-        });
-      }
 
       return {
         channelAccountId: account.id,
@@ -720,7 +709,7 @@ export class CommissionPayoutService {
         paymentInProgressUsd: classified.inProgressUsd,
         paidInMonthUsd: split.paidTotalUsd,
         paidInWindowUsd: split.paidTotalUsd,
-        payments,
+        payments: split.payments,
         orderSide: emptyOrderSide(),
       };
     } catch (err) {
@@ -740,7 +729,7 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 本地已核准佣金合计减去已付打款。付款列表没有在途行时，这笔是在途，不是可提现。
+   * 本地已核准佣金合计减去已付打款。没发起提现时这是可提现，不是在途。
    */
   private async resolveApprovedMinusPaidAvailable(
     channelAccountId: number,

@@ -1,6 +1,6 @@
 /**
- * 结算应收兜底：按订单确认日（无则下单日）归入结算月上下半月。
- * 与年度报表「应收按 confirmDate」对齐；仅在打款 API/缓存无应收时使用。
+ * 结算应收兜底：按下单日归入结算月上下半月（与账期同月）。
+ * 金额取 approved + pending；仅在打款 API/缓存无应收时使用。
  */
 
 import { resolveOrderCommissionBuckets } from '../common/order-commission-buckets.util';
@@ -17,7 +17,8 @@ export type OrderForReceivableBucket = {
 };
 
 /**
- * 将订单汇总为各渠道账号的应收上下半月（USD）
+ * 将订单汇总为各渠道账号的应收上下半月（USD）。
+ * 归月/上下半月按 orderDate，避免确认日跨月导致账期有数、应收全 0。
  */
 export function aggregateReceivableHalvesFromOrders(
   orders: OrderForReceivableBucket[],
@@ -27,8 +28,7 @@ export function aggregateReceivableHalvesFromOrders(
   if (!/^\d{4}-\d{2}$/.test(month)) return {};
 
   for (const o of orders) {
-    const bucketDate = o.confirmDate ?? o.orderDate;
-    const ymd = bucketDate.toISOString().slice(0, 10);
+    const ymd = o.orderDate.toISOString().slice(0, 10);
     if (!ymd.startsWith(`${month}-`)) continue;
 
     const buckets = resolveOrderCommissionBuckets(o);

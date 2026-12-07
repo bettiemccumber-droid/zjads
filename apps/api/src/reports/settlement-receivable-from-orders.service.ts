@@ -18,7 +18,7 @@ export interface ReceivableFromOrdersResult {
 }
 
 /**
- * 打款无应收时：用订单确认日回填结算应收（对齐年度报表口径）。
+ * 打款无应收时：用本月订单（下单日）回填结算应收，与账期同月。
  */
 @Injectable()
 export class SettlementReceivableFromOrdersService {
@@ -29,7 +29,7 @@ export class SettlementReceivableFromOrdersService {
   ) {}
 
   /**
-   * 按结算月写入各渠道账号应收上下半月；无确认日则用下单日。
+   * 按结算月写入各渠道账号应收上下半月（按下单日归月，approved+pending）。
    */
   async fillForMonth(
     user: AuthUser,
@@ -58,10 +58,7 @@ export class SettlementReceivableFromOrdersService {
     const orders = await this.prisma.affiliateOrder.findMany({
       where: {
         channelAccountId: { in: accountIds },
-        OR: [
-          { confirmDate: { gte, lte } },
-          { confirmDate: null, orderDate: { gte, lte } },
-        ],
+        orderDate: { gte, lte },
       },
       select: {
         channelAccountId: true,

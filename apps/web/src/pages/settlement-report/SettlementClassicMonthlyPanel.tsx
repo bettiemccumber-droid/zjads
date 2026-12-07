@@ -116,7 +116,7 @@ interface PaymentsSyncPlatformResult {
 interface PaymentsSyncResult {
   month: string;
   source?: 'commission_payout_snapshot' | 'live_api';
-  /** 打款无应收时已用订单确认日回填 */
+  /** 打款无应收时已用本月订单回填 */
   receivableFromOrders?: boolean;
   /** 联盟实收为空时已用佣金打款缓存 Paid 补实收 */
   actualFromPayoutCache?: boolean;
@@ -157,7 +157,7 @@ function summarizePaymentsSync(result: PaymentsSyncResult): {
   const fromCache = result.source !== 'live_api' || result.actualFromPayoutCache;
   const sourceParts: string[] = [];
   if (result.actualFromPayoutCache) sourceParts.push('实收来自打款缓存 Paid');
-  if (result.receivableFromOrders) sourceParts.push('应收来自订单确认日');
+  if (result.receivableFromOrders) sourceParts.push('应收来自本月订单');
   if (!sourceParts.length) {
     sourceParts.push(fromCache && result.source !== 'live_api' ? '佣金打款缓存' : '按月打联盟');
   }
@@ -359,8 +359,8 @@ export default function SettlementClassicMonthlyPanel({
     setPaymentsSyncNote({
       type: 'info',
       text: companyWide
-        ? '正在为全员填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补…'
-        : '正在填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补…',
+        ? '正在为全员填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单补…'
+        : '正在填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单补…',
     });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
@@ -518,7 +518,7 @@ export default function SettlementClassicMonthlyPanel({
     setPayoutDraft(payout);
   }, [report]);
 
-  const rate = report?.usdCnyRate ?? 7.25;
+  const rate = report?.usdCnyRate ?? 6.7;
   const canEdit = report?.canEditActualCommission ?? false;
   const canEditAdSpend = report?.canEditAdSpend ?? false;
   const canEditPayout = report?.canEditPayoutInfo ?? canEdit;
@@ -1176,7 +1176,7 @@ export default function SettlementClassicMonthlyPanel({
             title={
               isAdmin && scopeUserId == null
                 ? '全公司：广告费 API + 全员应收/实收（实收先读佣金打款缓存，有 Paid 不再打联盟）'
-                : '同步 Google 广告费；实收先读佣金打款缓存，无该月 Paid 才打联盟；应收按订单确认日补'
+                : '同步 Google 广告费；实收先读佣金打款缓存，无该月 Paid 才打联盟；应收按本月订单补'
             }
           >
             <Button
@@ -1194,7 +1194,7 @@ export default function SettlementClassicMonthlyPanel({
             title={
               isAdmin && scopeUserId == null
                 ? '全公司：实收默认取佣金打款缓存；仅缓存无该月 Paid 时才打联盟'
-                : '实收默认取佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补'
+                : '实收默认取佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单（与账期同月）补'
             }
           >
             <Button
@@ -1518,12 +1518,12 @@ export default function SettlementClassicMonthlyPanel({
                     </tr>
                     <tr className="sr-row-recv">
                       <td rowSpan={3} className="sr-group sr-group-recv sr-sticky-left">
-                        <Tooltip title="本月已经确认、但还没按「打款日」入账的佣金。联盟有申请/在途记录时用那笔金额；没有时按订单确认日（没有确认日则用下单日）拆成上下半月。不是银行到账。">
+                        <Tooltip title="尚未按打款日入账的可收佣金。联盟有申请/在途时用那笔；否则按本月订单（下单日，approved+pending，与账期同月）拆上下半月。不是银行到账。">
                           <span>
                             应收佣金
                             <br />
                             (美金)
-                            <div className="sr-sub">已确认，未到账</div>
+                            <div className="sr-sub">未打款可收</div>
                           </span>
                         </Tooltip>
                       </td>
@@ -1577,7 +1577,7 @@ export default function SettlementClassicMonthlyPanel({
                     <tr className="sr-profit-row">
                       <td colSpan={2} className="sr-label sr-sticky-left">
                         可分配利润
-                        <div className="sr-profit-sub">实收佣金 − 推广服务费</div>
+                        <div className="sr-profit-sub">实收佣金合计 − 上方广告费合计</div>
                       </td>
                       {cols.map((c) => (
                         <td key={`profit-${c.key}`} colSpan={2} />
@@ -1602,9 +1602,9 @@ export default function SettlementClassicMonthlyPanel({
           </Spin>
           <p className="sr-tip">
             <strong>账期</strong>是下单月佣金；<strong>失效</strong>是拒付。
-            <strong>应收</strong>是已确认、还没打到账上的钱（优先联盟申请，没有则按订单确认日）。
-            <strong>实收</strong>按打款日归月：8 月没 Paid 就是 $0，9 月有打款请切到 9 月再「同步/一键核算」。
-            灰色为空、深色为有数；可点单元格手改。收款人见{' '}
+            <strong>应收</strong>优先联盟在途申请；没有则按本月订单（与账期同月，不含拒付）回填。
+            <strong>实收</strong>按打款日归月：该月没 Paid 就是 $0。
+            浅色为空、深色为有数；可点单元格手改。收款人见{' '}
             <Link to="/channel-accounts">平台账号</Link>。
           </p>
         </div>

@@ -193,7 +193,7 @@ export default function SettlementReportYearlyPanel({
 
   const matrixColumns: ColumnsType<SettlementMonthlyMatrixRow> = useMemo(() => {
     const cols = report?.columns ?? [];
-    const rate = report?.usdCnyRate ?? 7.25;
+    const rate = report?.usdCnyRate ?? 6.7;
     const dynamic: ColumnsType<SettlementMonthlyMatrixRow> = cols.map((c) => ({
       title: (
         <span title={`${c.platformName} (${c.platformCode})`}>

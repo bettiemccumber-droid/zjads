@@ -116,41 +116,40 @@
 }
 
 .settlement-report-classic .sr-section-commission {
-  border: 2px solid #1d4f91;
-  box-shadow: 0 2px 10px rgba(29, 79, 145, 0.08);
+  border: 1px solid #e0e0e0;
 }
 
 .settlement-report-classic .sr-section-commission .sr-section-head {
-  background: linear-gradient(90deg, #e8f1fb 0%, #f7fafc 55%);
-  border-left: 6px solid #1d4f91;
-  padding: 10px 16px;
+  background: #fafafa;
+  border-left: 4px solid var(--sr-section-bar);
+  padding: 8px 14px;
 }
 
 .settlement-report-classic .sr-section-commission .sr-section-head h3 {
-  font-size: 17px;
-  color: #143a6b;
+  font-size: 15px;
+  color: rgba(0, 0, 0, 0.85);
 }
 
 .settlement-report-classic .sr-kpi {
-  font-size: 14px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
-  padding: 4px 12px;
-  border-radius: 6px;
+  padding: 3px 10px;
+  border-radius: 4px;
   background: #fff;
-  border: 1px solid #d9e2ec;
-  font-weight: 650;
+  border: 1px solid #e8e8e8;
+  font-weight: 600;
 }
 
 .settlement-report-classic .sr-kpi.sr-money-live {
-  border-color: #91caff;
-  background: #e6f4ff;
-  color: #003eb3;
+  border-color: #d8e2ec;
+  background: #f5f8fb;
+  color: #3a5a78;
 }
 
 .settlement-report-classic .sr-kpi-actual.sr-money-live {
-  border-color: #95de64;
-  background: #f6ffed;
-  color: #237804;
+  border-color: #d7e4d4;
+  background: #f4f8f2;
+  color: #4d5c4f;
 }
 
 .settlement-report-classic .sr-kpi.sr-money-empty {
@@ -202,11 +201,10 @@
 }
 
 .settlement-report-classic table.sr-matrix thead .sr-channel-head {
-  background: #1d4f91;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  background: var(--sr-channel);
+  color: var(--sr-channel-text);
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .settlement-report-classic table.sr-matrix thead .sr-channel-sub {
@@ -284,52 +282,52 @@
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-recv td:not(.sr-group) {
-  background: #f0f7ff !important;
+  background: #fbfcfd !important;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-recv .sr-sticky-left,
 .settlement-report-classic table.sr-matrix tr.sr-row-recv .sr-sticky-sub {
-  background: #e6f0fb !important;
+  background: #f7f9fb !important;
 }
 
 .settlement-report-classic table.sr-matrix .sr-group-recv {
-  background: #cfe2f7 !important;
-  color: #0b3d75;
-  border-left: 4px solid #1d4f91;
+  background: #f0f4f8 !important;
+  color: #3a5a78;
+  border-left: 3px solid #8aa4bc;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-recv-total td:not(.sr-group) {
-  background: #d6e8fb !important;
-  font-weight: 700;
+  background: #f3f6f9 !important;
+  font-weight: 650;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-actual td:not(.sr-group) {
-  background: #f4fbf0 !important;
+  background: #fbfcfb !important;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-actual .sr-sticky-left,
 .settlement-report-classic table.sr-matrix tr.sr-row-actual .sr-sticky-sub {
-  background: #e9f7e1 !important;
+  background: #f6f9f5 !important;
 }
 
 .settlement-report-classic table.sr-matrix .sr-group-actual {
-  background: #d4efc5 !important;
-  color: #1b5e20;
-  border-left: 4px solid #389e0d;
+  background: #eef3eb !important;
+  color: #4d5c4f;
+  border-left: 3px solid #9db39a;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-actual-total td:not(.sr-group) {
-  background: #d9f2c9 !important;
-  font-weight: 700;
+  background: #f2f6f0 !important;
+  font-weight: 650;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-rejected td {
-  background: #fff7f5 !important;
+  background: #fff !important;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-row-rejected .sr-sticky-left {
-  background: #ffece8 !important;
-  color: #a61d24;
+  background: #faf8f7 !important;
+  color: #8a5a55;
 }
 
 .settlement-report-classic table.sr-table .sr-sub {
@@ -363,9 +361,9 @@
 }
 
 .settlement-report-classic .sr-money-live {
-  color: #0b1f33;
-  font-weight: 700;
-  font-size: 13px;
+  color: rgba(0, 0, 0, 0.88);
+  font-weight: 600;
+  font-size: 12px;
 }
 
 .settlement-report-classic .sr-money-cny.sr-money-live {
@@ -391,15 +389,15 @@
 }
 
 .settlement-report-classic .sr-total-col {
-  background: #fff7e6 !important;
-  font-weight: 700;
-  border-left: 2px solid #faad14 !important;
+  background: var(--sr-total-bg) !important;
+  font-weight: 650;
+  border-left: 1px solid var(--sr-border) !important;
 }
 
 .settlement-report-classic table.sr-matrix thead .sr-total-col {
-  background: #ffe7ba !important;
-  color: #873800;
-  font-size: 13px;
+  background: var(--sr-channel) !important;
+  color: var(--sr-channel-text);
+  font-size: 12px;
 }
 
 .settlement-report-classic .sr-total-cny-empty {
@@ -589,9 +587,9 @@
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-profit-row td {
-  background: #fff1f0 !important;
-  font-weight: 700;
-  border-top: 2px solid #ff7875 !important;
+  background: var(--sr-profit-bg) !important;
+  font-weight: 650;
+  border-top: 1px solid var(--sr-border) !important;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-profit-sub {
@@ -603,18 +601,18 @@
 
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-usd,
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-cny {
-  font-size: 16px;
-  font-weight: 800;
+  font-size: 13px;
+  font-weight: 650;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-usd.sr-profit-negative,
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-cny.sr-profit-negative {
-  color: #cf1322;
+  color: #b85450;
 }
 
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-usd.sr-profit-positive,
 .settlement-report-classic table.sr-matrix tr.sr-profit-row .sr-money-cny.sr-profit-positive {
-  color: #237804;
+  color: var(--sr-profit-text);
 }
 
 .settlement-report-classic .sr-input-money {

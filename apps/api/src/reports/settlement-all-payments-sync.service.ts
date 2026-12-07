@@ -23,7 +23,7 @@ export interface AllPaymentsSyncResult {
   month: string;
   /** commission_payout_snapshot=读佣金打款缓存；live_api=再打联盟 */
   source: 'commission_payout_snapshot' | 'live_api';
-  /** 打款无应收时，已用订单确认日回填应收 */
+  /** 打款无应收时，已用本月订单（下单日）回填应收 */
   receivableFromOrders?: boolean;
   /** 联盟实收为空时，已用佣金打款缓存 Paid 补实收 */
   actualFromPayoutCache?: boolean;
@@ -36,7 +36,7 @@ export interface AllPaymentsSyncResult {
 }
 
 /**
- * 结算应收/实收同步：默认读「佣金打款」缓存；无该月数据再打联盟；仍无应收则订单确认日兜底。
+ * 结算应收/实收同步：默认读「佣金打款」缓存；无该月数据再打联盟；仍无应收则按下单日订单兜底。
  */
 @Injectable()
 export class SettlementAllPaymentsSyncService {
@@ -90,7 +90,7 @@ export class SettlementAllPaymentsSyncService {
       result = { ...fromCache, actualFromPayoutCache: sumActualUsd(fromCache) > 0 };
     }
 
-    /** 每次核算末尾用订单确认日补应收（本地库，不打联盟） */
+    /** 每次核算末尾用本月订单补应收（本地库，不打联盟） */
     result = await this.applyReceivableFromOrdersFallback(user, month, queryUserId, result);
     return result;
   }
@@ -201,7 +201,7 @@ export class SettlementAllPaymentsSyncService {
   }
 
   /**
-   * 打款侧应收为 0 时，用订单确认日回填应收，并合并进返回结果供前端提示。
+   * 打款侧无应收金额时仍会调用：用本月订单（下单日）回填应收，并合并进返回结果供前端提示。
    */
   private async applyReceivableFromOrdersFallback(
     user: AuthUser,
@@ -221,12 +221,12 @@ export class SettlementAllPaymentsSyncService {
       platforms: [
         ...base.platforms,
         {
-          platform: 'orders_confirm',
+          platform: 'orders_book',
           synced: filled.filledAccounts,
           failed: 0,
           lines: [
             {
-              displayName: '订单确认日回填应收',
+              displayName: '订单下单日回填应收',
               affiliateAlias: 'orders',
               receivableUsd: filled.receivableUsd,
               actualUsd: 0,

@@ -20,8 +20,8 @@ import {
   type LinkbuxPaymentRow,
 } from '../collectors/linkbux-payments.util';
 import {
-  fetchRewardooAvailableToWithdraw,
   fetchRewardooPayments,
+  fetchRewardooSummaryBalances,
   inferRewardooAvailableBalance,
   isRewardooActualStatus,
   isRewardooReceivableStatus,
@@ -826,19 +826,36 @@ export class CommissionPayoutService {
         payments.push(this.toRewardooPaymentLine(row, amount));
       }
 
+      /**
+       * 可提现：还没申请提现的金额（实机 $4.11）。
+       * 在途：已经有提现单号、但还不在已支付列表里的金额（后台 Payment in Progress）。
+       */
+      const paidIds = payments
+        .filter((p) => isRewardooActualStatus(p.status))
+        .map((p) => p.paymentId);
+      const summary = await this.resolveRewardooSummary(token, paidIds);
+      const availableToWithdrawUsd =
+        summary != null ? summary.availableUsd : inferRewardooAvailableBalance(rows);
+      const extraInProgress = summary
+        ? roundMoney(summary.inProgressUsd - paymentInProgressUsd)
+        : 0;
+      if (extraInProgress > 0 && summary) {
+        paymentInProgressUsd = roundMoney(summary.inProgressUsd);
+        payments.push({
+          paymentId: '',
+          paidDate: null,
+          requestDate: summary.inProgressRequestDate || today,
+          amountUsd: extraInProgress,
+          status: 'processing',
+          type: 'Payment in Progress',
+        });
+      }
+
       payments.sort((a, b) =>
         String(b.paidDate || b.requestDate || '').localeCompare(
           String(a.paidDate || a.requestDate || ''),
         ),
       );
-
-      /**
-       * 可提现是 Commission Summary 里还没提现的金额（实机为 $4.11）。
-       * 不要把它写成 Payment in Progress。Summary 失败才回退账户余额。
-       */
-      const summaryAvailable = await this.resolveRewardooAvailable(token);
-      const availableToWithdrawUsd =
-        summaryAvailable != null ? summaryAvailable : inferRewardooAvailableBalance(rows);
 
       const paidTotal = roundMoney(
         payments.reduce(
@@ -874,11 +891,14 @@ export class CommissionPayoutService {
   }
 
   /**
-   * Rewardoo 可提现。Summary 失败时返回 null，改用打款行上的账户余额。
+   * Rewardoo 可提现和在途。Summary 失败时返回 null，可提现改用打款行上的账户余额。
    */
-  private async resolveRewardooAvailable(token: string): Promise<number | null> {
+  private async resolveRewardooSummary(
+    token: string,
+    paidWithdrawalIds: string[],
+  ): Promise<Awaited<ReturnType<typeof fetchRewardooSummaryBalances>> | null> {
     try {
-      return await fetchRewardooAvailableToWithdraw(token);
+      return await fetchRewardooSummaryBalances(token, paidWithdrawalIds);
     } catch {
       return null;
     }

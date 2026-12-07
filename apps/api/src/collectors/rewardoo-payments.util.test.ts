@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   aggregateRewardooPaymentsForSettlement,
+  splitRewardooCommissionSummary,
   coerceRewardooPaymentRows,
   inferRewardooAvailableBalance,
   parseRewardooPaidDate,
@@ -61,6 +62,17 @@ function runTests() {
     ]),
     608.17,
   );
+
+  const split = splitRewardooCommissionSummary(
+    [
+      { amount: '4.11', withdrawal_id: '0' },
+      { amount: '608.17', withdrawal_id: '90001' },
+      { amount: '186.83', withdrawal_id: '8248758' },
+    ],
+    ['8248758'],
+  );
+  assert.equal(split.availableUsd, 4.11);
+  assert.equal(split.inProgressUsd, 608.17);
 
   console.log('rewardoo-payments.util.test.ts: ok');
 }

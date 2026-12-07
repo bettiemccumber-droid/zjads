@@ -296,33 +296,104 @@ export function inferRewardooAvailableBalance(rows: RewardooPaymentRow[]): numbe
   return best ? Math.round(best.bal * 100) / 100 : null;
 }
 
+function summaryCommissionAmount(row: Record<string, unknown>): number {
+  return (
+    parseMoney(row.amount) ||
+    parseMoney(row.commission) ||
+    parseMoney(row.withdrawal_amount) ||
+    parseMoney(row.sale_comm) ||
+    parseMoney(row.cashback) ||
+    parseMoney(row.comm)
+  );
+}
+
+function summaryWithdrawalId(row: Record<string, unknown>): string {
+  return String(row.withdrawal_id ?? row.payment_id ?? '').trim();
+}
+
 /**
  * Commission Summary 里还没绑上提现单的金额（withdrawal_id 为空或 0）。
  * 实机对齐后台 Available to Withdraw（例如 $4.11），不是 Payment in Progress。
  */
 export function sumRewardooUnpaidCommissionSummary(rows: unknown[]): number {
-  let sum = 0;
+  return splitRewardooCommissionSummary(rows, []).availableUsd;
+}
+
+export interface RewardooSummaryBalances {
+  /** withdrawal_id 为空或 0：Available to Withdraw */
+  availableUsd: number;
+  /** 已有提现单号、但不在已支付列表里：Payment in Progress */
+  inProgressUsd: number;
+  /** 在途明细里最晚的日期，没有则为 null */
+  inProgressRequestDate: string | null;
+}
+
+/**
+ * 把 Commission Summary 拆成可提现和在途。
+ * 已支付提现单上的佣金不再计入，避免和打款列表重复。
+ */
+export function splitRewardooCommissionSummary(
+  rows: unknown[],
+  paidWithdrawalIds: Iterable<string>,
+): RewardooSummaryBalances {
+  const paid = new Set(
+    [...paidWithdrawalIds].map((id) => String(id).trim()).filter((id) => id && id !== '0'),
+  );
+  let available = 0;
+  let inProgress = 0;
+  let inProgressRequestDate: string | null = null;
+
   for (const raw of rows) {
     if (!raw || typeof raw !== 'object') continue;
-    const r = raw as Record<string, unknown>;
-    const wid = String(r.withdrawal_id ?? r.payment_id ?? '').trim().toLowerCase();
-    if (wid && wid !== '0' && wid !== 'null') continue;
-    const amt =
-      parseMoney(r.amount) ||
-      parseMoney(r.commission) ||
-      parseMoney(r.withdrawal_amount) ||
-      parseMoney(r.sale_comm) ||
-      parseMoney(r.cashback) ||
-      parseMoney(r.comm);
-    if (amt > 0) sum += amt;
+    const row = raw as Record<string, unknown>;
+    const amount = summaryCommissionAmount(row);
+    if (amount <= 0) continue;
+    const status = String(row.status ?? '').trim();
+    if (isRewardooActualStatus(status)) continue;
+
+    const wid = summaryWithdrawalId(row);
+    if (!wid || wid === '0' || wid.toLowerCase() === 'null') {
+      available += amount;
+      continue;
+    }
+    if (paid.has(wid)) continue;
+
+    inProgress += amount;
+    const ymd = parseYmdFlexible(
+      String(row.payment_ymd ?? row.request_date ?? row.withdrawal_time ?? row.update_time ?? ''),
+    );
+    if (ymd && (!inProgressRequestDate || ymd > inProgressRequestDate)) {
+      inProgressRequestDate = ymd;
+    }
   }
-  return Math.round(sum * 100) / 100;
+
+  const round = (n: number) => Math.round(n * 100) / 100;
+  return {
+    availableUsd: round(available),
+    inProgressUsd: round(inProgress),
+    inProgressRequestDate,
+  };
 }
 
 function shiftYmd(ymd: string, days: number): string {
   const d = new Date(`${ymd}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 拉取 Commission Summary，拆成可提现和在途。
+ * 在途 = 已申请提现、但提现单还不在已支付列表里的佣金。
+ */
+export async function fetchRewardooSummaryBalances(
+  apiToken: string,
+  paidWithdrawalIds: Iterable<string>,
+  asOfYmd = new Date().toISOString().slice(0, 10),
+  lookbackDays = 400,
+): Promise<RewardooSummaryBalances> {
+  const begin = shiftYmd(asOfYmd, -Math.max(1, lookbackDays));
+  const rows = await fetchRewardooCommissionSummaryPages(apiToken, begin, asOfYmd);
+  return splitRewardooCommissionSummary(rows, paidWithdrawalIds);
 }
 
 /**
@@ -333,9 +404,8 @@ export async function fetchRewardooAvailableToWithdraw(
   asOfYmd = new Date().toISOString().slice(0, 10),
   lookbackDays = 400,
 ): Promise<number> {
-  const begin = shiftYmd(asOfYmd, -Math.max(1, lookbackDays));
-  const rows = await fetchRewardooCommissionSummaryPages(apiToken, begin, asOfYmd);
-  return sumRewardooUnpaidCommissionSummary(rows);
+  const balances = await fetchRewardooSummaryBalances(apiToken, [], asOfYmd, lookbackDays);
+  return balances.availableUsd;
 }
 
 /**

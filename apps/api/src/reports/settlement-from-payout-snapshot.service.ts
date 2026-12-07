@@ -126,9 +126,11 @@ export class SettlementFromPayoutSnapshotService {
       }
 
       const rawLines = parsePayoutSnapshotPaymentsJson(snap.paymentsJson);
+      const availableUsd =
+        snap.availableToWithdrawUsd == null ? null : Number(snap.availableToWithdrawUsd);
       const lines =
         account.platform.code === 'rewardoo'
-          ? dropMisfiledRewardooInProgressLines(rawLines)
+          ? dropMisfiledRewardooInProgressLines(rawLines, availableUsd)
           : rawLines;
       const agg = aggregatePayoutSnapshotForSettlement(lines, month);
       let receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };

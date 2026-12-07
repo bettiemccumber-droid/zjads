@@ -132,11 +132,16 @@ export function aggregatePayoutSnapshotForSettlement(
  */
 export function dropMisfiledRewardooInProgressLines(
   lines: PayoutSnapshotPaymentLine[],
+  availableUsd?: number | null,
 ): PayoutSnapshotPaymentLine[] {
-  return lines.filter(
-    (line) =>
-      String(line.paymentId ?? '').trim() || !isPayoutSnapshotReceivableStatus(line.status),
-  );
+  const available = availableUsd == null ? Number.NaN : Number(availableUsd);
+  const hasAvailable = Number.isFinite(available) && available > 0;
+  return lines.filter((line) => {
+    const emptyId = !String(line.paymentId ?? '').trim();
+    if (!emptyId || !isPayoutSnapshotReceivableStatus(line.status)) return true;
+    if (!hasAvailable) return false;
+    return Math.abs(Number(line.amountUsd) - available) >= 0.009;
+  });
 }
 
 /**

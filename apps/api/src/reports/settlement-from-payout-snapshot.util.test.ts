@@ -121,5 +121,14 @@ assert.strictEqual(
   aggregatePayoutSnapshotForSettlement(dropMisfiledRewardooInProgressLines(misfiled), '2026-12').receivableH1,
   0,
 );
+const kept = dropMisfiledRewardooInProgressLines(
+  [
+    ...misfiled,
+    { paymentId: '', paidDate: null, requestDate: '2026-12-05', amountUsd: 608.17, status: 'processing' },
+  ],
+  4.11,
+);
+assert.strictEqual(kept.some((line) => line.amountUsd === 608.17), true);
+assert.strictEqual(kept.some((line) => line.amountUsd === 4.11), false);
 
 console.log('settlement-from-payout-snapshot.util.test.ts: ok');

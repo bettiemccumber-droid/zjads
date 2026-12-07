@@ -384,13 +384,14 @@ export class CommissionPayoutService {
       let lastFail: CommissionPayoutAccountBlock | null = null;
 
       for (const group of groups) {
-        if (walletBlock && !walletBlock.error) break;
         const attempt = await this.buildRewardooAccountLatest(group.primary);
-        if (!attempt.error) {
-          walletBlock = attempt;
-          break;
+        if (attempt.error) {
+          lastFail = attempt;
+          continue;
         }
-        lastFail = attempt;
+        /** 任一频道 Token 成功即拿到钱包全量打款，不再试其它频道 */
+        walletBlock = attempt;
+        break;
       }
 
       const shared = walletBlock ?? lastFail;

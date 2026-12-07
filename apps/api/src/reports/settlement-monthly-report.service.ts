@@ -36,6 +36,8 @@ export interface SettlementMonthlyAdSpendRow {
   adjustmentUsd: number;
   spendUsd: number;
   ownerUserId: number;
+  /** 所属员工名（全公司广告费汇总用） */
+  ownerUsername: string;
   adSourceId: number;
   /** 多 MCC 未绑子账号且本行未分到花费（需重新导入 Sheet） */
   splitBindingPending?: boolean;
@@ -49,6 +51,9 @@ export interface SettlementMonthlyColumn {
   platformName: string;
   /** 账号名称行（平台账号 displayName） */
   accountHint: string;
+  /** 所属员工（全公司汇总列用） */
+  ownerUserId: number;
+  ownerUsername: string;
 }
 
 export interface SettlementMonthlyMatrixRow {
@@ -172,7 +177,7 @@ export class SettlementMonthlyReportService {
       '应收/实收来自各平台 Payment API 同步或手工录入；全公司视图展示全部员工渠道列并汇总已保存数据。',
       '管理员在「全公司」可一键核算/同步全员；按员工查看时只核算该员工。',
       '广告费以 Google Ads API 为主（「同步广告费」/「一键核算」）；无权限 MCC 沿用 Sheet。多 MCC 会尽量按 Google 连接自动绑定子账号。',
-      '实收默认从「佣金打款」缓存按 Paid 填入（快）；缓存无该月打款时才打联盟。应收无打款在途时按订单确认日补。账期/失效来自订单库。',
+      '实收默认从「佣金打款」缓存按 Paid 填入（快）；缓存无该月打款时才打联盟。应收无打款在途时按本月订单（下单日）补。账期/失效来自订单库。',
       '佣金列按平台渠道账号拆分（同 alias 多账号显示 RW1/RW2 等）。',
       '补充金额与「广告费可改」可保存；未保存时广告费等于库内（API/Sheet）汇总。',
       'CNY 折算按页头汇率：若配置了 SETTLEMENT_USD_CNY_RATE 用公司结算价，否则用公开中间价；可点刷新。',
@@ -303,6 +308,11 @@ export class SettlementMonthlyReportService {
       where: { ownerUserId: { in: ownerIds }, isActive: true },
       orderBy: [{ ownerUserId: 'asc' }, { name: 'asc' }],
     });
+    const owners = await this.prisma.user.findMany({
+      where: { id: { in: ownerIds } },
+      select: { id: true, username: true },
+    });
+    const ownerNameById = new Map(owners.map((u) => [u.id, u.username]));
 
     const dateFilter = buildOrderDateRangeFilter(startDate, endDate);
     const rows: SettlementMonthlyAdSpendRow[] = [];
@@ -330,7 +340,13 @@ export class SettlementMonthlyReportService {
           if (allUnlinked) {
             const firstId = ownerSources[0]?.id;
             if (firstId !== src.id) {
-              rows.push(this.emptyAdSpendRow(src, true));
+              rows.push(
+                this.emptyAdSpendRow(
+                  src,
+                  true,
+                  ownerNameById.get(src.ownerUserId) || `用户${src.ownerUserId}`,
+                ),
+              );
               continue;
             }
             customerIds = [];
@@ -342,7 +358,13 @@ export class SettlementMonthlyReportService {
               endDate,
             );
             if (!customerIds.length) {
-              rows.push(this.emptyAdSpendRow(src, true));
+              rows.push(
+                this.emptyAdSpendRow(
+                  src,
+                  true,
+                  ownerNameById.get(src.ownerUserId) || `用户${src.ownerUserId}`,
+                ),
+              );
               continue;
             }
           }
@@ -382,6 +404,7 @@ export class SettlementMonthlyReportService {
         adjustmentUsd: 0,
         spendUsd,
         ownerUserId: src.ownerUserId,
+        ownerUsername: ownerNameById.get(src.ownerUserId) || `用户${src.ownerUserId}`,
         adSourceId: src.id,
         splitBindingPending,
       });
@@ -393,6 +416,7 @@ export class SettlementMonthlyReportService {
   private emptyAdSpendRow(
     src: { id: number; name: string; ownerUserId: number },
     splitBindingPending: boolean,
+    ownerUsername = `用户${src.ownerUserId}`,
   ): SettlementMonthlyAdSpendRow {
     return {
       mccLabel: src.name.trim() || `Sheet#${src.id}`,
@@ -401,6 +425,7 @@ export class SettlementMonthlyReportService {
       adjustmentUsd: 0,
       spendUsd: 0,
       ownerUserId: src.ownerUserId,
+      ownerUsername,
       adSourceId: src.id,
       splitBindingPending,
     };
@@ -603,7 +628,10 @@ export class SettlementMonthlyReportService {
 
     const accounts = await this.prisma.channelAccount.findMany({
       where: { ownerUserId: { in: ownerIds }, isActive: true },
-      include: { platform: true },
+      include: {
+        platform: true,
+        ownerUser: { select: { id: true, username: true } },
+      },
     });
     if (!accounts.length) return empty;
 
@@ -629,6 +657,8 @@ export class SettlementMonthlyReportService {
           platformCode: a.platform.code,
           platformName: a.platform.name,
           accountHint: name,
+          ownerUserId: a.ownerUserId,
+          ownerUsername: a.ownerUser.username,
         };
       }),
     );

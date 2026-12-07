@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Button,
@@ -230,17 +230,6 @@ export default function CommissionPayoutPage() {
   }, [load]);
 
   const needsSync = !!data && !data.lastSyncedAt;
-  const allPayments = useMemo(() => {
-    const seen = new Set<string>();
-    const out: PaymentLine[] = [];
-    for (const line of (data?.accounts ?? []).flatMap((a) => a.payments)) {
-      const key = `${line.paymentId}|${line.amountUsd}|${line.paidDate ?? ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(line);
-    }
-    return out;
-  }, [data]);
 
   return (
     <div style={{ maxWidth: 1100, margin: '0 auto' }}>
@@ -369,18 +358,9 @@ export default function CommissionPayoutPage() {
                     key={account.channelAccountId}
                     account={account}
                     monthFilter={monthStr}
-                    hidePayments={data.accounts.length > 1}
                   />
                 ))
               )}
-
-              {data.accounts.length === 1 ? null : allPayments.length > 0 ? (
-                <PaymentTable
-                  title="打款明细"
-                  payments={allPayments}
-                  emptyText="暂无打款明细"
-                />
-              ) : null}
             </Space>
           ) : (
             !loading && <Empty description="暂无数据" />
@@ -422,10 +402,8 @@ function MetricTile(props: { label: string; value: string; emphasize?: boolean }
 function AccountSection(props: {
   account: AccountBlock;
   monthFilter?: string;
-  /** 多账号时明细在下方合并表展示 */
-  hidePayments?: boolean;
 }) {
-  const { account, monthFilter, hidePayments } = props;
+  const { account, monthFilter } = props;
   return (
     <section
       style={{
@@ -472,7 +450,7 @@ function AccountSection(props: {
           />
         ) : null}
 
-        <Row gutter={[16, 12]} style={{ marginBottom: hidePayments ? 0 : 16 }}>
+        <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
           <Col xs={12} sm={8}>
             <MiniStat label="可提现" value={fmtUsd(account.availableToWithdrawUsd)} />
           </Col>
@@ -484,12 +462,16 @@ function AccountSection(props: {
           </Col>
         </Row>
 
-        {!hidePayments ? (
-          <PaymentTable
-            payments={account.payments}
-            emptyText={monthFilter ? '该月暂无打款明细' : '暂无打款明细'}
-          />
-        ) : null}
+        <Typography.Text
+          type="secondary"
+          style={{ display: 'block', marginBottom: 8, fontSize: 12 }}
+        >
+          打款明细（仅本账号）
+        </Typography.Text>
+        <PaymentTable
+          payments={account.payments}
+          emptyText={monthFilter ? '该月暂无打款明细' : '暂无打款明细'}
+        />
       </div>
     </section>
   );
@@ -498,57 +480,38 @@ function AccountSection(props: {
 function PaymentTable(props: {
   payments: PaymentLine[];
   emptyText: string;
-  title?: string;
 }) {
   return (
-    <div
-      style={
-        props.title
-          ? {
-              borderRadius: 12,
-              border: '1px solid rgba(0,0,0,0.06)',
-              background: '#fff',
-              padding: 18,
-            }
-          : undefined
-      }
-    >
-      {props.title ? (
-        <Typography.Text strong style={{ display: 'block', marginBottom: 12 }}>
-          {props.title}
-        </Typography.Text>
-      ) : null}
-      <Table
-        size="small"
-        rowKey={(r) => `${r.paymentId}|${r.paidDate}|${r.amountUsd}|${r.status}`}
-        pagination={props.payments.length > 10 ? { pageSize: 10 } : false}
-        dataSource={props.payments}
-        locale={{ emptyText: props.emptyText }}
-        columns={[
-          { title: 'Payment ID', dataIndex: 'paymentId', render: (v: string) => v || '—' },
-          { title: 'Paid Date', dataIndex: 'paidDate', render: (v: string | null) => v || '—' },
-          { title: 'Request Date', dataIndex: 'requestDate', render: (v: string | null) => v || '—' },
-          {
-            title: '金额',
-            dataIndex: 'amountUsd',
-            align: 'right',
-            render: (v: number) => (
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtUsd(v)}</span>
-            ),
-          },
-          {
-            title: '状态',
-            dataIndex: 'status',
-            render: (v: string) => (
-              <Tag color={/paid/i.test(v) ? 'success' : /pending|progress/i.test(v) ? 'processing' : 'default'}>
-                {v}
-              </Tag>
-            ),
-          },
-          { title: '类型', dataIndex: 'type' },
-        ]}
-      />
-    </div>
+    <Table
+      size="small"
+      rowKey={(r) => `${r.paymentId}|${r.paidDate}|${r.amountUsd}|${r.status}`}
+      pagination={props.payments.length > 10 ? { pageSize: 10 } : false}
+      dataSource={props.payments}
+      locale={{ emptyText: props.emptyText }}
+      columns={[
+        { title: 'Payment ID', dataIndex: 'paymentId', render: (v: string) => v || '—' },
+        { title: 'Paid Date', dataIndex: 'paidDate', render: (v: string | null) => v || '—' },
+        { title: 'Request Date', dataIndex: 'requestDate', render: (v: string | null) => v || '—' },
+        {
+          title: '金额',
+          dataIndex: 'amountUsd',
+          align: 'right',
+          render: (v: number) => (
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtUsd(v)}</span>
+          ),
+        },
+        {
+          title: '状态',
+          dataIndex: 'status',
+          render: (v: string) => (
+            <Tag color={/paid/i.test(v) ? 'success' : /pending|progress/i.test(v) ? 'processing' : 'default'}>
+              {v}
+            </Tag>
+          ),
+        },
+        { title: '类型', dataIndex: 'type' },
+      ]}
+    />
   );
 }
 

@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   InputNumber,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -24,6 +25,12 @@ import {
 import { Link } from 'react-router-dom';
 import { api, type ApiResult } from '../../api/client';
 import { exportSettlementMonthlyExcel } from '../../utils/exportSettlementMonthly';
+import {
+  buildDetailColumns,
+  buildEmployeeAdSpendSummary,
+  buildEmployeeSummaryColumns,
+} from './settlement-company-summary.util';
+import type { DisplayColumn } from './settlement-company-summary.util';
 import './settlement-report.css';
 
 export interface SettlementMonthlyAdSpendRow {
@@ -32,6 +39,8 @@ export interface SettlementMonthlyAdSpendRow {
   librarySpendUsd: number;
   adjustmentUsd: number;
   spendUsd: number;
+  ownerUserId?: number;
+  ownerUsername?: string;
   adSourceId: number;
   splitBindingPending?: boolean;
 }
@@ -41,7 +50,11 @@ export interface SettlementMonthlyColumn {
   label: string;
   platformName: string;
   accountHint: string;
+  ownerUserId?: number;
+  ownerUsername?: string;
 }
+
+type CompanyMatrixMode = 'summary' | 'detail';
 
 type CommissionHalfDraft = Record<string, { usdH1: number; usdH2: number }>;
 type HalfDraftKind = 'actual' | 'receivable';
@@ -218,6 +231,8 @@ export default function SettlementClassicMonthlyPanel({
   const [savingActual, setSavingActual] = useState(false);
   const [savingReceivable, setSavingReceivable] = useState(false);
   const [generatedAt, setGeneratedAt] = useState<string>('');
+  /** 全公司默认汇总；细分才展开各渠道列 */
+  const [companyMatrixMode, setCompanyMatrixMode] = useState<CompanyMatrixMode>('summary');
   /** 打开/刷新报表时的基准值，用于恢复与手填高亮 */
   const [systemReceivable, setSystemReceivable] = useState<CommissionHalfDraft>({});
   const [systemActual, setSystemActual] = useState<CommissionHalfDraft>({});
@@ -519,10 +534,55 @@ export default function SettlementClassicMonthlyPanel({
   }, [report]);
 
   const rate = report?.usdCnyRate ?? 6.7;
-  const canEdit = report?.canEditActualCommission ?? false;
-  const canEditAdSpend = report?.canEditAdSpend ?? false;
-  const canEditPayout = report?.canEditPayoutInfo ?? canEdit;
-  const cols = report?.columns ?? [];
+  const isCompanyWide = isAdmin && scopeUserId == null;
+  const matrixMode: CompanyMatrixMode = isCompanyWide ? companyMatrixMode : 'detail';
+  const isSummaryView = matrixMode === 'summary';
+  const canEdit = (report?.canEditActualCommission ?? false) && !isSummaryView;
+  const canEditAdSpend = (report?.canEditAdSpend ?? false) && !isSummaryView;
+  const canEditPayout = (report?.canEditPayoutInfo ?? report?.canEditActualCommission ?? false) && !isSummaryView;
+  const accountCols = report?.columns ?? [];
+
+  const cols: DisplayColumn[] = useMemo(() => {
+    if (!accountCols.length) return [];
+    return isSummaryView
+      ? buildEmployeeSummaryColumns(accountCols)
+      : buildDetailColumns(accountCols);
+  }, [accountCols, isSummaryView]);
+
+  const sourceKeysByCol = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const c of cols) m.set(c.key, c.sourceKeys);
+    return m;
+  }, [cols]);
+
+  const adSpendDisplayRows = useMemo(() => {
+    const rows = report?.adSpendRows ?? [];
+    if (!isSummaryView || !isCompanyWide) {
+      return rows.map((r, i) => {
+        const draft = adSpendDraft[i];
+        return {
+          key: String(r.adSourceId),
+          mccLabel: r.mccLabel,
+          currency: r.currency,
+          librarySpendUsd: draft?.librarySpendUsd ?? r.librarySpendUsd,
+          adjustmentUsd: draft?.adjustmentUsd ?? r.adjustmentUsd,
+          spendUsd: draft?.spendUsd ?? r.spendUsd,
+          ownerUserId: r.ownerUserId,
+          mccCount: 1,
+          adSourceId: r.adSourceId,
+          splitBindingPending: r.splitBindingPending,
+        };
+      });
+    }
+    const draftBySourceId = new Map(
+      adSpendDraft.map((d) => [d.adSourceId, d] as const),
+    );
+    return buildEmployeeAdSpendSummary(rows, draftBySourceId).map((r) => ({
+      ...r,
+      adSourceId: undefined as number | undefined,
+      splitBindingPending: false,
+    }));
+  }, [adSpendDraft, isCompanyWide, isSummaryView, report?.adSpendRows]);
 
   const rowMap = useMemo(() => {
     const m = new Map<string, SettlementMonthlyMatrixRow>();
@@ -783,35 +843,46 @@ export default function SettlementClassicMonthlyPanel({
   const setDraftFor = (kind: HalfDraftKind) =>
     kind === 'actual' ? setActualDraft : setReceivableDraft;
 
+  const resolveSourceKeys = (colKey: string) => sourceKeysByCol.get(colKey) ?? [colKey];
+
   const cellUsd = (rowKey: string, colKey: string, kind: HalfDraftKind = 'actual') => {
     const draft = draftFor(kind);
-    if (rowKey === 'actual_total' && canEdit && kind === 'actual') {
-      return (draft[colKey]?.usdH1 ?? 0) + (draft[colKey]?.usdH2 ?? 0);
-    }
-    if (rowKey === 'recv_total' && canEdit && kind === 'receivable') {
-      return (draft[colKey]?.usdH1 ?? 0) + (draft[colKey]?.usdH2 ?? 0);
-    }
-    return rowMap.get(rowKey)?.values[colKey] ?? 0;
+    const keys = resolveSourceKeys(colKey);
+    const sumDraft = (field: 'usdH1' | 'usdH2' | 'both') =>
+      keys.reduce((s, k) => {
+        if (field === 'both') return s + (draft[k]?.usdH1 ?? 0) + (draft[k]?.usdH2 ?? 0);
+        return s + (draft[k]?.[field] ?? 0);
+      }, 0);
+
+    if (rowKey === 'actual_total' && kind === 'actual') return sumDraft('both');
+    if (rowKey === 'recv_total' && kind === 'receivable') return sumDraft('both');
+    if (rowKey === 'actual_h1' && kind === 'actual') return sumDraft('usdH1');
+    if (rowKey === 'recv_h1' && kind === 'receivable') return sumDraft('usdH1');
+    if (rowKey === 'actual_h2' && kind === 'actual') return sumDraft('usdH2');
+    if (rowKey === 'recv_h2' && kind === 'receivable') return sumDraft('usdH2');
+
+    const values = rowMap.get(rowKey)?.values ?? {};
+    return Math.round(keys.reduce((s, k) => s + (values[k] ?? 0), 0) * 100) / 100;
   };
 
   const rowTotal = (rowKey: string, kind: HalfDraftKind = 'actual') => {
     const draft = draftFor(kind);
-    if (canEdit && kind === 'actual' && rowKey === 'actual_h1') {
+    if (kind === 'actual' && rowKey === 'actual_h1') {
       return Object.values(draft).reduce((s, h) => s + h.usdH1, 0);
     }
-    if (canEdit && kind === 'actual' && rowKey === 'actual_h2') {
+    if (kind === 'actual' && rowKey === 'actual_h2') {
       return Object.values(draft).reduce((s, h) => s + h.usdH2, 0);
     }
-    if (canEdit && kind === 'actual' && rowKey === 'actual_total') {
+    if (kind === 'actual' && rowKey === 'actual_total') {
       return actualTotalUsd;
     }
-    if (canEdit && kind === 'receivable' && rowKey === 'recv_h1') {
+    if (kind === 'receivable' && rowKey === 'recv_h1') {
       return Object.values(draft).reduce((s, h) => s + h.usdH1, 0);
     }
-    if (canEdit && kind === 'receivable' && rowKey === 'recv_h2') {
+    if (kind === 'receivable' && rowKey === 'recv_h2') {
       return Object.values(draft).reduce((s, h) => s + h.usdH2, 0);
     }
-    if (canEdit && kind === 'receivable' && rowKey === 'recv_total') {
+    if (kind === 'receivable' && rowKey === 'recv_total') {
       return receivableTotalUsd;
     }
     return rowMap.get(rowKey)?.totalUsd ?? 0;
@@ -1081,10 +1152,22 @@ export default function SettlementClassicMonthlyPanel({
   const payoutCellKey = (colKey: string, field: 'payeeName' | 'bankAccount') =>
     `${colKey}:${field}`;
 
+  const summarizePayoutText = (colKey: string, field: 'payeeName' | 'bankAccount') => {
+    const keys = resolveSourceKeys(colKey);
+    const vals = keys
+      .map((k) => payoutDraft[k]?.[field]?.trim() ?? '')
+      .filter(Boolean);
+    if (!vals.length) return '';
+    const uniq = [...new Set(vals)];
+    return uniq.length === 1 ? uniq[0] : `多人(${uniq.length})`;
+  };
+
   const renderTextCells = (field: 'payeeName' | 'bankAccount') => (
     <>
       {cols.map((c) => {
-        const val = payoutDraft[c.key]?.[field]?.trim() ?? '';
+        const val = isSummaryView
+          ? summarizePayoutText(c.key, field)
+          : payoutDraft[c.key]?.[field]?.trim() ?? '';
         const focusKey = payoutCellKey(c.key, field);
         const isActive = activePayoutCell === focusKey;
         const tdClass = [
@@ -1169,6 +1252,16 @@ export default function SettlementClassicMonthlyPanel({
               ]}
             />
           )}
+          {isCompanyWide && (
+            <Segmented
+              value={companyMatrixMode}
+              onChange={(v) => setCompanyMatrixMode(v as CompanyMatrixMode)}
+              options={[
+                { label: '汇总', value: 'summary' },
+                { label: '细分', value: 'detail' },
+              ]}
+            />
+          )}
           <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
             刷新
           </Button>
@@ -1226,8 +1319,8 @@ export default function SettlementClassicMonthlyPanel({
 
       <div className="sr-section">
         <div className="sr-section-head">
-          <h3>广告费</h3>
-          {canEditAdSpend && (
+          <h3>广告费{isSummaryView && isCompanyWide ? '（按员工汇总）' : ''}</h3>
+          {(report?.canEditAdSpend ?? false) && (
             <Space size={8}>
               <Button
                 size="small"
@@ -1243,6 +1336,7 @@ export default function SettlementClassicMonthlyPanel({
                 size="small"
                 icon={<SaveOutlined />}
                 loading={savingAdSpend}
+                disabled={isSummaryView}
                 onClick={() => void saveAdSpend()}
               >
                 保存广告费
@@ -1284,33 +1378,38 @@ export default function SettlementClassicMonthlyPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {(report?.adSpendRows ?? []).map((r, i) => {
-                    const draft = adSpendDraft[i];
-                    const library = draft?.librarySpendUsd ?? r.librarySpendUsd;
-                    const adjustment = draft?.adjustmentUsd ?? r.adjustmentUsd;
-                    const spend = draft?.spendUsd ?? r.spendUsd;
+                  {adSpendDisplayRows.map((r) => {
+                    const library = r.librarySpendUsd;
+                    const adjustment = r.adjustmentUsd;
+                    const spend = r.spendUsd;
+                    const canEditRow = canEditAdSpend && r.adSourceId != null;
                     return (
-                      <tr key={`${r.adSourceId}|${r.mccLabel}`}>
+                      <tr key={r.key}>
                         <td className="sr-mcc-name">
                           {r.mccLabel}
-                          {report?.adSpendSplitPending &&
-                            (draft?.librarySpendUsd ?? r.librarySpendUsd) > 0 && (
-                              <span className="sr-mcc-tag">临时汇总</span>
-                            )}
-                          {report?.adSpendSplitPending &&
-                            (draft?.librarySpendUsd ?? r.librarySpendUsd) === 0 &&
+                          {isSummaryView && isCompanyWide && r.mccCount > 1 ? (
+                            <span className="sr-mcc-tag">{r.mccCount} 个 MCC</span>
+                          ) : null}
+                          {!isSummaryView &&
+                            report?.adSpendSplitPending &&
+                            library > 0 && <span className="sr-mcc-tag">临时汇总</span>}
+                          {!isSummaryView &&
+                            report?.adSpendSplitPending &&
+                            library === 0 &&
                             r.splitBindingPending && (
                               <span className="sr-mcc-tag sr-mcc-tag-muted">待导入拆分</span>
                             )}
                         </td>
                         <td>
-                          <span className="sr-currency-tag">{r.currency === 'USD' ? '美金' : r.currency}</span>
+                          <span className="sr-currency-tag">
+                            {r.currency === 'USD' ? '美金' : r.currency}
+                          </span>
                         </td>
                         <td align="right">
                           <span className="sr-money-usd">{fmtUsd(library)}</span>
                         </td>
                         <td align="right">
-                          {canEditAdSpend ? (
+                          {canEditRow ? (
                             <InputNumber
                               size="small"
                               className="sr-input-money"
@@ -1318,7 +1417,7 @@ export default function SettlementClassicMonthlyPanel({
                               step={0.01}
                               onChange={(v) => {
                                 const adj = Number(v ?? 0);
-                                patchAdSpendLine(r.adSourceId, {
+                                patchAdSpendLine(r.adSourceId!, {
                                   adjustmentUsd: adj,
                                   spendUsd: Math.round((library + adj) * 100) / 100,
                                 });
@@ -1329,7 +1428,7 @@ export default function SettlementClassicMonthlyPanel({
                           )}
                         </td>
                         <td align="right">
-                          {canEditAdSpend ? (
+                          {canEditRow ? (
                             <InputNumber
                               size="small"
                               className="sr-input-money"
@@ -1338,7 +1437,7 @@ export default function SettlementClassicMonthlyPanel({
                               step={0.01}
                               onChange={(v) => {
                                 const sp = Number(v ?? 0);
-                                patchAdSpendLine(r.adSourceId, {
+                                patchAdSpendLine(r.adSourceId!, {
                                   spendUsd: sp,
                                   adjustmentUsd: Math.round((sp - library) * 100) / 100,
                                 });
@@ -1354,7 +1453,7 @@ export default function SettlementClassicMonthlyPanel({
                       </tr>
                     );
                   })}
-                  {!report?.adSpendRows.length && (
+                  {!adSpendDisplayRows.length && (
                     <tr>
                       <td colSpan={6}>
                         <Empty description="暂无广告数据源" image={Empty.PRESENTED_IMAGE_SIMPLE} />
@@ -1371,7 +1470,7 @@ export default function SettlementClassicMonthlyPanel({
                       </td>
                       <td>核算广告费</td>
                       <td align="right">
-                        {canEditAdSpend ? (
+                        {(report?.canEditAdSpend ?? false) && !isSummaryView ? (
                           <InputNumber
                             size="small"
                             className="sr-input-money"
@@ -1407,7 +1506,7 @@ export default function SettlementClassicMonthlyPanel({
               </span>
             </span>
           </div>
-          {canEdit && (
+          {(report?.canEditActualCommission ?? false) && (
             <Space size={8}>
               <Tooltip title="先读打款缓存；无该月 Request/Paid 时自动按月打联盟">
                 <Button
@@ -1436,16 +1535,20 @@ export default function SettlementClassicMonthlyPanel({
                 message={paymentsSyncNote.text}
               />
             )}
-            {isAdmin && scopeUserId == null && (
+            {isCompanyWide && (
               <Alert
                 type="info"
                 showIcon
                 style={{ margin: '12px 16px 0' }}
-                message="全公司视图"
-                description="表格展示全部员工渠道列与汇总。可直接点「一键核算（全员）」或「同步应收/实收（全员）」；若只查某人，上方改选该员工。"
+                message={isSummaryView ? '全公司汇总（按员工）' : '全公司细分（各渠道列）'}
+                description={
+                  isSummaryView
+                    ? '默认按员工汇总广告费与佣金，避免列过多。需要改数或看单渠道时，切到「细分」或上方改选该员工。'
+                    : '正在展开全部渠道列。数据多时可切回「汇总」，或只选某个员工查看。'
+                }
               />
             )}
-            {canEdit &&
+            {(report?.canEditActualCommission ?? false) &&
               receivableTotalUsd <= 0 &&
               actualTotalUsd <= 0 &&
               !syncingPayments &&
@@ -1456,7 +1559,7 @@ export default function SettlementClassicMonthlyPanel({
                   style={{ margin: '12px 16px 0' }}
                   message="应收/实收尚未填入"
                   description={
-                    isAdmin && scopeUserId == null
+                    isCompanyWide
                       ? '点「同步应收/实收（全员）」或「一键核算（全员）」可为全部员工写入本月应收/实收。'
                       : '账期/失效来自订单。应收/实收：点「同步应收/实收」或「一键核算」。'
                   }
@@ -1475,7 +1578,7 @@ export default function SettlementClassicMonthlyPanel({
                   <thead>
                     <tr>
                       <th colSpan={2} className="sr-head-side sr-sticky-left">
-                        广告联盟
+                        {isSummaryView ? '员工' : '广告联盟'}
                       </th>
                       {cols.map((c) => (
                         <th key={c.key} colSpan={2} className="sr-channel-head">
@@ -1494,7 +1597,7 @@ export default function SettlementClassicMonthlyPanel({
                     </tr>
                     <tr>
                       <th colSpan={2} className="sr-head-side sr-sticky-left">
-                        账号名称
+                        {isSummaryView ? '渠道数' : '账号名称'}
                       </th>
                       {cols.map((c) => (
                         <th key={`${c.key}-acc`} colSpan={2} className="sr-channel-sub">
@@ -1604,7 +1707,7 @@ export default function SettlementClassicMonthlyPanel({
             <strong>账期</strong>是下单月佣金；<strong>失效</strong>是拒付。
             <strong>应收</strong>优先联盟在途申请；没有则按本月订单（与账期同月，不含拒付）回填。
             <strong>实收</strong>按打款日归月：该月没 Paid 就是 $0。
-            浅色为空、深色为有数；可点单元格手改。收款人见{' '}
+            全公司默认「汇总」按员工收拢；「细分」才展开各渠道。浅色为空、深色为有数；改数请切细分或选员工。收款人见{' '}
             <Link to="/channel-accounts">平台账号</Link>。
           </p>
         </div>

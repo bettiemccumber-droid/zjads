@@ -13,6 +13,7 @@ import { SettlementReceivableCommissionService } from './settlement-receivable-c
 import { persistPaymentHalvesByAccountOwner } from './settlement-commission-persist.util';
 import {
   shouldPersistPaymentSyncLine,
+  splitPaymentHalvesForPersist,
   zeroAggregateHint,
 } from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
@@ -100,8 +101,9 @@ export class SettlementRewardooPaymentsSyncService {
         } else if (aggSum <= 0 && rows.length > 0) {
           lineError = zeroAggregateHint(month, rows.length);
         } else {
-          receivableBatch[key] = receivable;
-          actualBatch[key] = actual;
+          const split = splitPaymentHalvesForPersist(receivable, actual);
+          if (split.receivable) receivableBatch[key] = split.receivable;
+          if (split.actual) actualBatch[key] = split.actual;
         }
         synced.push({
           channelAccountId: account.id,

@@ -116,11 +116,20 @@ interface PaymentsSyncPlatformResult {
 interface PaymentsSyncResult {
   month: string;
   source?: 'commission_payout_snapshot' | 'live_api';
+  /** 打款无应收时已用订单确认日回填 */
+  receivableFromOrders?: boolean;
+  /** 联盟实收为空时已用佣金打款缓存 Paid 补实收 */
+  actualFromPayoutCache?: boolean;
   platforms: PaymentsSyncPlatformResult[];
 }
 
 function fmtUsd(v: number) {
   return `$${Number(v).toFixed(2)}`;
+}
+
+/** $0 用淡色，有金额用深色，避免整表扫零 */
+function moneyClass(base: string, value: number) {
+  return Math.abs(Number(value) || 0) < 0.005 ? `${base} sr-money-empty` : `${base} sr-money-live`;
 }
 
 /**
@@ -145,29 +154,39 @@ function summarizePaymentsSync(result: PaymentsSyncResult): {
     .filter((p) => p.failed > 0)
     .map((p) => p.platform)
     .slice(0, 4);
-  const fromCache = result.source !== 'live_api';
-  const sourceHint = fromCache ? '（来自佣金打款缓存）' : '（已重新打联盟）';
+  const fromCache = result.source !== 'live_api' || result.actualFromPayoutCache;
+  const sourceParts: string[] = [];
+  if (result.actualFromPayoutCache) sourceParts.push('实收来自打款缓存 Paid');
+  if (result.receivableFromOrders) sourceParts.push('应收来自订单确认日');
+  if (!sourceParts.length) {
+    sourceParts.push(fromCache && result.source !== 'live_api' ? '佣金打款缓存' : '按月打联盟');
+  }
+  const sourceHint = `（${sourceParts.join('；')}）`;
   if (synced === 0 && failed === 0) {
     return { type: 'warning', text: '没有可同步的联盟账号打款数据' };
   }
-  if (failed > 0 && synced === 0) {
+  if (failed > 0 && synced === 0 && !result.receivableFromOrders && !result.actualFromPayoutCache) {
     return {
       type: 'error',
-      text: fromCache
+      text: result.source !== 'live_api'
         ? `未能从佣金打款缓存填入（${failedNames.join('、') || '全部'}）。请先打开「佣金打款情况」点同步，再回结算页重试。`
         : `打款同步失败（${failedNames.join('、') || '全部平台'}）。请检查账号 Token 后重试。`,
     };
   }
   const failHint = failed > 0 ? `；${failed} 个账号未写入（${failedNames.join('、')}）` : '';
-  if (synced > 0 && recv <= 0 && actual <= 0) {
+  if (recv <= 0 && actual <= 0) {
     return {
       type: 'warning',
-      text: `已读 ${synced} 个账号${sourceHint}，但本月应收/实收均为 $0（Request/Paid 不在该月）。可先在佣金打款核对，或手工改单元格。${failHint}`,
+      text: `本月应收/实收仍为 $0。实收只认打款日：若「佣金打款」里钱在 9 月，请把结算月切到 2026-09 再点同步/一键核算。${failHint}`,
     };
   }
+  const actualHint =
+    actual <= 0
+      ? '；实收 $0（本月无 Paid——有打款的月份例如 9 月请切换后再同步）'
+      : '';
   return {
-    type: failed > 0 ? 'warning' : 'success',
-    text: `已填入 ${synced} 个账号${sourceHint}：应收 $${recv.toFixed(2)}，实收 $${actual.toFixed(2)}${failHint}`,
+    type: failed > 0 || actual <= 0 ? 'warning' : 'success',
+    text: `已填入${sourceHint}：应收 $${recv.toFixed(2)}，实收 $${actual.toFixed(2)}${actualHint}${failHint}`,
   };
 }
 
@@ -270,12 +289,14 @@ export default function SettlementClassicMonthlyPanel({
    * 从 Google Ads API 拉本月广告费，写入后再刷新报表。
    */
   const syncGoogleAdsSpend = useCallback(async () => {
-    if (isAdmin && scopeUserId == null) {
-      message.warning('全公司视图请先选员工，再同步该员工的 Google 广告费');
-      return;
-    }
     setSyncingAdSpend(true);
-    setAdSpendSyncNote({ type: 'info', text: '正在从 Google Ads API 同步广告费…' });
+    const companyWide = isAdmin && scopeUserId == null;
+    setAdSpendSyncNote({
+      type: 'info',
+      text: companyWide
+        ? '正在为全员同步 Google 广告费…'
+        : '正在从 Google Ads API 同步广告费…',
+    });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
       if (effectiveScopeUserId != null) {
@@ -333,14 +354,13 @@ export default function SettlementClassicMonthlyPanel({
    * 从各联盟 Payment API 拉应收/实收，写入后再刷新报表。
    */
   const syncPayments = useCallback(async () => {
-    if (isAdmin && scopeUserId == null) {
-      message.warning('全公司视图请先选员工，再同步该员工的联盟打款');
-      return;
-    }
     setSyncingPayments(true);
+    const companyWide = isAdmin && scopeUserId == null;
     setPaymentsSyncNote({
       type: 'info',
-      text: '正在从「佣金打款」缓存填入应收/实收…',
+      text: companyWide
+        ? '正在为全员填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补…'
+        : '正在填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补…',
     });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
@@ -380,15 +400,20 @@ export default function SettlementClassicMonthlyPanel({
    * 一键核算：Google 广告费 + 各联盟应收/实收。
    */
   const syncAccount = useCallback(async () => {
-    if (isAdmin && scopeUserId == null) {
-      message.warning('全公司视图请先选员工，再一键核算');
-      return;
-    }
     setSyncingAccount(true);
     setSyncingAdSpend(true);
     setSyncingPayments(true);
-    setAdSpendSyncNote({ type: 'info', text: '正在同步 Google 广告费…' });
-    setPaymentsSyncNote({ type: 'info', text: '广告费完成后将同步各联盟打款…' });
+    const companyWide = isAdmin && scopeUserId == null;
+    setAdSpendSyncNote({
+      type: 'info',
+      text: companyWide ? '正在为全员同步 Google 广告费…' : '正在同步 Google 广告费…',
+    });
+    setPaymentsSyncNote({
+      type: 'info',
+      text: companyWide
+        ? '广告费完成后将为全员填应收/实收（实收先读打款缓存，避免拖慢）…'
+        : '广告费完成后填应收/实收（实收先读打款缓存；无 Paid 才打联盟）…',
+    });
     try {
       const body: { month: string; userId?: string } = { month: monthStr };
       if (effectiveScopeUserId != null) {
@@ -937,7 +962,7 @@ export default function SettlementClassicMonthlyPanel({
           }
         }}
       >
-        <span className="sr-money-usd">{fmtUsd(displayUsd)}</span>
+        <span className={moneyClass('sr-money-usd', displayUsd)}>{fmtUsd(displayUsd)}</span>
         {canClickEdit && !isTotalRow && (
           <EditOutlined className="sr-cell-action sr-cell-pencil" aria-hidden />
         )}
@@ -968,7 +993,7 @@ export default function SettlementClassicMonthlyPanel({
           {inner}
         </td>
         <td align="right" className={cellClass}>
-          <span className="sr-money-cny">{fmtCny(displayUsd, rate)}</span>
+          <span className={moneyClass('sr-money-cny', displayUsd)}>{fmtCny(displayUsd, rate)}</span>
         </td>
       </Fragment>
     );
@@ -983,8 +1008,10 @@ export default function SettlementClassicMonthlyPanel({
     const usd = rowTotal(rowKey, kind);
     return (
       <td colSpan={2} align="right" className="sr-total-col sr-sticky-right sr-total-stack">
-        <span className="sr-money-usd">{fmtUsd(usd)}</span>
-        {layout === 'usdCny' ? <span className="sr-money-cny">{fmtCny(usd, rate)}</span> : null}
+        <span className={moneyClass('sr-money-usd', usd)}>{fmtUsd(usd)}</span>
+        {layout === 'usdCny' ? (
+          <span className={moneyClass('sr-money-cny', usd)}>{fmtCny(usd, rate)}</span>
+        ) : null}
       </td>
     );
   };
@@ -1023,17 +1050,17 @@ export default function SettlementClassicMonthlyPanel({
           if (layout === 'singleUsd') {
             return (
               <td key={c.key} colSpan={2} align="right" className="sr-cell-readonly sr-cell-single-usd">
-                <span className="sr-money-usd">{fmtUsd(usd)}</span>
+                <span className={moneyClass('sr-money-usd', usd)}>{fmtUsd(usd)}</span>
               </td>
             );
           }
           return (
             <Fragment key={c.key}>
               <td align="right" className="sr-cell-readonly">
-                <span className="sr-money-usd">{fmtUsd(usd)}</span>
+                <span className={moneyClass('sr-money-usd', usd)}>{fmtUsd(usd)}</span>
               </td>
               <td align="right" className="sr-cell-readonly">
-                <span className="sr-money-cny">{fmtCny(usd, rate)}</span>
+                <span className={moneyClass('sr-money-cny', usd)}>{fmtCny(usd, rate)}</span>
               </td>
             </Fragment>
           );
@@ -1145,7 +1172,13 @@ export default function SettlementClassicMonthlyPanel({
           <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
             刷新
           </Button>
-          <Tooltip title="同步 Google 广告费，并从「佣金打款」缓存填入应收/实收">
+          <Tooltip
+            title={
+              isAdmin && scopeUserId == null
+                ? '全公司：广告费 API + 全员应收/实收（实收先读佣金打款缓存，有 Paid 不再打联盟）'
+                : '同步 Google 广告费；实收先读佣金打款缓存，无该月 Paid 才打联盟；应收按订单确认日补'
+            }
+          >
             <Button
               type="primary"
               icon={<SyncOutlined />}
@@ -1154,9 +1187,16 @@ export default function SettlementClassicMonthlyPanel({
               disabled={loading || syncingAdSpend || syncingPayments}
             >
               一键核算
+              {isAdmin && scopeUserId == null ? '（全员）' : ''}
             </Button>
           </Tooltip>
-          <Tooltip title="直接取「佣金打款情况」已同步数据，填入本月应收/实收（不必再打联盟）">
+          <Tooltip
+            title={
+              isAdmin && scopeUserId == null
+                ? '全公司：实收默认取佣金打款缓存；仅缓存无该月 Paid 时才打联盟'
+                : '实收默认取佣金打款缓存；无该月 Paid 才打联盟；应收用订单确认日补'
+            }
+          >
             <Button
               icon={<SyncOutlined />}
               onClick={() => void syncPayments()}
@@ -1164,6 +1204,7 @@ export default function SettlementClassicMonthlyPanel({
               disabled={loading || syncingAccount}
             >
               同步应收/实收
+              {isAdmin && scopeUserId == null ? '（全员）' : ''}
             </Button>
           </Tooltip>
           <Button icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
@@ -1353,12 +1394,22 @@ export default function SettlementClassicMonthlyPanel({
         </div>
       </div>
 
-      <div className="sr-section">
+      <div className="sr-section sr-section-commission">
         <div className="sr-section-head">
-          <h3>佣金明细</h3>
+          <div className="sr-section-title">
+            <h3>佣金明细</h3>
+            <span className="sr-section-kpis">
+              <span className={moneyClass('sr-kpi sr-kpi-recv', receivableTotalUsd)}>
+                应收合计 {fmtUsd(receivableTotalUsd)}
+              </span>
+              <span className={moneyClass('sr-kpi sr-kpi-actual', actualTotalUsd)}>
+                实收合计 {fmtUsd(actualTotalUsd)}
+              </span>
+            </span>
+          </div>
           {canEdit && (
             <Space size={8}>
-              <Tooltip title="从「佣金打款情况」缓存填入下方应收/实收">
+              <Tooltip title="先读打款缓存；无该月 Request/Paid 时自动按月打联盟">
                 <Button
                   type="primary"
                   size="small"
@@ -1391,11 +1442,10 @@ export default function SettlementClassicMonthlyPanel({
                 showIcon
                 style={{ margin: '12px 16px 0' }}
                 message="全公司视图"
-                description="各列应收/实收来自各员工已保存的数据。按员工查看时请先在上方选择该员工，再点「同步应收/实收」或「一键核算」。"
+                description="表格展示全部员工渠道列与汇总。可直接点「一键核算（全员）」或「同步应收/实收（全员）」；若只查某人，上方改选该员工。"
               />
             )}
             {canEdit &&
-              !(isAdmin && scopeUserId == null) &&
               receivableTotalUsd <= 0 &&
               actualTotalUsd <= 0 &&
               !syncingPayments &&
@@ -1405,7 +1455,11 @@ export default function SettlementClassicMonthlyPanel({
                   showIcon
                   style={{ margin: '12px 16px 0' }}
                   message="应收/实收尚未填入"
-                  description="账期/失效自动来自订单。应收/实收可直接取「佣金打款情况」缓存：请先在打款页同步过，再点「同步应收/实收」或「一键核算」。"
+                  description={
+                    isAdmin && scopeUserId == null
+                      ? '点「同步应收/实收（全员）」或「一键核算（全员）」可为全部员工写入本月应收/实收。'
+                      : '账期/失效来自订单。应收/实收：点「同步应收/实收」或「一键核算」。'
+                  }
                   action={
                     <Button size="small" type="primary" onClick={() => void syncPayments()}>
                       立即同步
@@ -1450,52 +1504,61 @@ export default function SettlementClassicMonthlyPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
+                    <tr className="sr-row-book">
                       <td colSpan={2} className="sr-label sr-sticky-left">
                         账期佣金 (美金)
                       </td>
                       {renderMatrixMoneyCells('book', 'singleUsd')}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-rejected">
                       <td colSpan={2} className="sr-label sr-sticky-left">
                         失效佣金 (美金)
                       </td>
                       {renderMatrixMoneyCells('rejected', 'singleUsd')}
                     </tr>
-                    <tr>
-                      <td rowSpan={3} className="sr-group sr-sticky-left">
-                        应收佣金
-                        <br />
-                        (美金)
+                    <tr className="sr-row-recv">
+                      <td rowSpan={3} className="sr-group sr-group-recv sr-sticky-left">
+                        <Tooltip title="本月已经确认、但还没按「打款日」入账的佣金。联盟有申请/在途记录时用那笔金额；没有时按订单确认日（没有确认日则用下单日）拆成上下半月。不是银行到账。">
+                          <span>
+                            应收佣金
+                            <br />
+                            (美金)
+                            <div className="sr-sub">已确认，未到账</div>
+                          </span>
+                        </Tooltip>
                       </td>
                       <td className="sr-sublabel sr-sticky-sub">5号 · 上半月</td>
                       {renderMatrixMoneyCells('recv_h1', 'singleUsd', 'h1', 'receivable')}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-recv">
                       <td className="sr-sublabel sr-sticky-sub">15号 · 下半月</td>
                       {renderMatrixMoneyCells('recv_h2', 'singleUsd', 'h2', 'receivable')}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-recv sr-row-recv-total">
                       <td className="sr-sublabel sr-sticky-sub">合计</td>
                       {renderMatrixMoneyCells('recv_total', 'singleUsd', undefined, 'receivable')}
                     </tr>
-                    <tr className="sr-currency-head-row">
-                      <td rowSpan={4} className="sr-group sr-sticky-left">
-                        实收佣金
-                        <div className="sr-sub">点击单元格手工纠正</div>
+                    <tr className="sr-currency-head-row sr-row-actual">
+                      <td rowSpan={4} className="sr-group sr-group-actual sr-sticky-left">
+                        <Tooltip title="联盟已经打出的钱，按打款日（Paid / Withdrawn）归入本月上下半月。该月后台没有打款记录时整行是 $0，灰色表示空；可点单元格手工改。">
+                          <span>
+                            实收佣金
+                            <div className="sr-sub">已打款；无记录为 0</div>
+                          </span>
+                        </Tooltip>
                       </td>
                       <td className="sr-sublabel sr-sticky-sub sr-currency-head-gap" />
                       {renderActualCurrencyHeaderCells()}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-actual">
                       <td className="sr-sublabel sr-sticky-sub">10号 · 上半月</td>
                       {renderMatrixMoneyCells('actual_h1', 'usdCny', 'h1', 'actual')}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-actual">
                       <td className="sr-sublabel sr-sticky-sub">20号 · 下半月</td>
                       {renderMatrixMoneyCells('actual_h2', 'usdCny', 'h2', 'actual')}
                     </tr>
-                    <tr>
+                    <tr className="sr-row-actual sr-row-actual-total">
                       <td className="sr-sublabel sr-sticky-sub">合计</td>
                       {renderMatrixMoneyCells('actual_total', 'usdCny', undefined, 'actual')}
                     </tr>
@@ -1538,8 +1601,10 @@ export default function SettlementClassicMonthlyPanel({
             )}
           </Spin>
           <p className="sr-tip">
-            账期/失效来自订单同步。应收/实收：悬停 USD 单元格可点选编辑，失焦自动保存（蓝底为手填，↺ 恢复系统值）。
-            实收区 USD/CNY；账期/应收仅美金。CNY 按页头汇率。收款人见{' '}
+            <strong>账期</strong>是下单月佣金；<strong>失效</strong>是拒付。
+            <strong>应收</strong>是已确认、还没打到账上的钱（优先联盟申请，没有则按订单确认日）。
+            <strong>实收</strong>按打款日归月：8 月没 Paid 就是 $0，9 月有打款请切到 9 月再「同步/一键核算」。
+            灰色为空、深色为有数；可点单元格手改。收款人见{' '}
             <Link to="/channel-accounts">平台账号</Link>。
           </p>
         </div>

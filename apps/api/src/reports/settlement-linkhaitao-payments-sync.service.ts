@@ -103,8 +103,8 @@ export class SettlementLinkhaitaoPaymentsSyncService {
         const actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
         const sum = receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
         if (sum > 0) {
-          receivableBatch[key] = receivable;
-          actualBatch[key] = actual;
+          if (receivable.usdH1 + receivable.usdH2 > 0) receivableBatch[key] = receivable;
+          if (actual.usdH1 + actual.usdH2 > 0) actualBatch[key] = actual;
         }
         synced.push({
           channelAccountId: account.id,

@@ -8,12 +8,24 @@ export function shouldPersistPaymentSyncLine(
   actual: CommissionHalf,
   _apiRowCount: number,
 ): boolean {
-  const sum =
-    receivable.usdH1 +
-    receivable.usdH2 +
-    actual.usdH1 +
-    actual.usdH2;
-  return sum > 0;
+  return halfSum(receivable) > 0 || halfSum(actual) > 0;
+}
+
+function halfSum(half: CommissionHalf): number {
+  return half.usdH1 + half.usdH2;
+}
+
+/**
+ * 拆开应收/实收写入：有实收时不要顺带把应收写成 0（会盖掉订单确认日回填）
+ */
+export function splitPaymentHalvesForPersist(
+  receivable: CommissionHalf,
+  actual: CommissionHalf,
+): { receivable?: CommissionHalf; actual?: CommissionHalf } {
+  return {
+    receivable: halfSum(receivable) > 0 ? receivable : undefined,
+    actual: halfSum(actual) > 0 ? actual : undefined,
+  };
 }
 
 /**

@@ -16,7 +16,7 @@ export interface SettlementAccountSyncResult {
 }
 
 /**
- * 结算一键核算：先同步 Google 广告费，再从「佣金打款」缓存填应收/实收。
+ * 结算一键核算：广告费 + 打款（实收默认佣金打款缓存，避免全员打联盟拖垮页面）。
  */
 @Injectable()
 export class SettlementAccountSyncService {
@@ -26,7 +26,7 @@ export class SettlementAccountSyncService {
   ) {}
 
   /**
-   * 按月核算：广告费 + 应收/实收（默认读佣金打款缓存）
+   * 按月核算：广告费后填应收/实收（缓存优先，仅缓存无该月打款时才打联盟）
    */
   async syncForMonth(
     user: AuthUser,
@@ -34,7 +34,9 @@ export class SettlementAccountSyncService {
     queryUserId?: number,
   ): Promise<SettlementAccountSyncResult> {
     const adSpend = await this.adSpend.syncForMonth(user, month, queryUserId);
-    const payments = await this.payments.syncForMonth(user, month, queryUserId, { live: false });
+    const payments = await this.payments.syncForMonth(user, month, queryUserId, {
+      live: false,
+    });
     return { month, adSpend, payments };
   }
 }

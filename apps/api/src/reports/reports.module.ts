@@ -19,6 +19,7 @@ import { SettlementUsdCnyRateService } from './settlement-usd-cny-rate.service';
 import { SettlementGoogleAdsSpendSyncService } from './settlement-google-ads-spend-sync.service';
 import { SettlementAccountSyncService } from './settlement-account-sync.service';
 import { SettlementFromPayoutSnapshotService } from './settlement-from-payout-snapshot.service';
+import { SettlementReceivableFromOrdersService } from './settlement-receivable-from-orders.service';
 import { CommissionPayoutService } from './commission-payout.service';
 import { CryptoService } from '../common/crypto.service';
 import { GoogleAdsClient } from '../ads-automation/google-ads.client';
@@ -43,6 +44,7 @@ import { GoogleAdsClient } from '../ads-automation/google-ads.client';
     SettlementBrandsparkhubPaymentsSyncService,
     SettlementAllPaymentsSyncService,
     SettlementFromPayoutSnapshotService,
+    SettlementReceivableFromOrdersService,
     SettlementGoogleAdsSpendSyncService,
     SettlementAccountSyncService,
     GoogleAdsClient,

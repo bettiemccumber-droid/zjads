@@ -27,7 +27,6 @@ import { resolveCampaignGroupKey } from '../common/campaign-group.util';
 import { suggestOperation } from '../common/operation-suggest.util';
 import { AuthUser, resolveOwnerUserId } from '../common/ownership.util';
 import { buildOrderDateRangeFilter } from '../common/order-date-range.util';
-import { preferGoogleAdsApiDailyRows } from '../common/ad-campaign-daily-source.util';
 import { formatCalendarDateUtc } from '../common/affiliate-order-date.util';
 import { isLbClickPseudoMerchant } from '../collectors/linkbux-clicks';
 import { isRwClickPseudoMerchant } from '../collectors/rewardoo-clicks';
@@ -175,14 +174,14 @@ export class ReportsService {
       row.totalCommission += agg.commission;
     }
 
-    const adRows = preferGoogleAdsApiDailyRows(
-      await this.prisma.adCampaignDaily.findMany({
-        where: {
-          ownerUserId: ownerId,
-          date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
-        },
-      }),
-    );
+    /** 数据采集只用 Sheet；google_ads_api 仅服务结算广告费 */
+    const adRows = await this.prisma.adCampaignDaily.findMany({
+      where: {
+        ownerUserId: ownerId,
+        date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
+        source: { not: 'google_ads_api' },
+      },
+    });
 
     for (const ad of adRows) {
       const parsed = parseCampaignName(ad.campaignName);
@@ -349,14 +348,14 @@ export class ReportsService {
       q.endDate,
     );
 
-    const adRows = preferGoogleAdsApiDailyRows(
-      await this.prisma.adCampaignDaily.findMany({
-        where: {
-          ownerUserId: ownerId,
-          date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
-        },
-      }),
-    );
+    /** 数据采集只用 Sheet；google_ads_api 仅服务结算广告费 */
+    const adRows = await this.prisma.adCampaignDaily.findMany({
+      where: {
+        ownerUserId: ownerId,
+        date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
+        source: { not: 'google_ads_api' },
+      },
+    });
 
     type CampaignAgg = {
       campaignGroupKey: string;
@@ -584,15 +583,15 @@ export class ReportsService {
       q.endDate,
     );
 
-    const adRows = preferGoogleAdsApiDailyRows(
-      await this.prisma.adCampaignDaily.findMany({
-        where: {
-          ownerUserId: ownerId,
-          date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
-        },
-        orderBy: [{ date: 'desc' }, { campaignName: 'asc' }],
-      }),
-    );
+    /** 数据采集只用 Sheet；google_ads_api 仅服务结算广告费 */
+    const adRows = await this.prisma.adCampaignDaily.findMany({
+      where: {
+        ownerUserId: ownerId,
+        date: buildOrderDateRangeFilter(q.startDate, q.endDate)!,
+        source: { not: 'google_ads_api' },
+      },
+      orderBy: [{ date: 'desc' }, { campaignName: 'asc' }],
+    });
 
     let rows = this.buildAttributedCampaignDailyRows_(
       adRows,
@@ -1347,6 +1346,7 @@ export class ReportsService {
         ownerUserId: ownerId,
         customerId: { in: customerIds },
         campaignId: { in: campaignIds },
+        source: { not: 'google_ads_api' },
       },
       orderBy: { date: 'desc' },
       select: {
@@ -1431,7 +1431,7 @@ export class ReportsService {
     affiliateMetrics: AffiliateMetricsIndex,
   ) {
     const histRows = await this.prisma.adCampaignDaily.findMany({
-      where: { ownerUserId: ownerId },
+      where: { ownerUserId: ownerId, source: { not: 'google_ads_api' } },
       orderBy: { date: 'desc' },
       select: {
         customerId: true,
@@ -1904,23 +1904,23 @@ export class ReportsService {
     const usePerformanceMetrics = platformCode === 'rewardoo';
     const dateRange = this.adDateRange(q.startDate, q.endDate);
 
-    const adRowsRaw = preferGoogleAdsApiDailyRows(
-      await this.prisma.adCampaignDaily.findMany({
-        where: {
-          ownerUserId: ownerId,
-          date: dateRange,
-        },
-        select: {
-          date: true,
-          customerId: true,
-          clicks: true,
-          cost: true,
-          campaignName: true,
-          affiliateAlias: true,
-          source: true,
-        },
-      }),
-    );
+    /** 数据采集只用 Sheet；google_ads_api 仅服务结算广告费 */
+    const adRowsRaw = await this.prisma.adCampaignDaily.findMany({
+      where: {
+        ownerUserId: ownerId,
+        date: dateRange,
+        source: { not: 'google_ads_api' },
+      },
+      select: {
+        date: true,
+        customerId: true,
+        clicks: true,
+        cost: true,
+        campaignName: true,
+        affiliateAlias: true,
+        source: true,
+      },
+    });
 
     const adRows = adRowsRaw
       .filter((ad) => {
@@ -2020,7 +2020,11 @@ export class ReportsService {
 
     const grouped = await this.prisma.adCampaignDaily.groupBy({
       by: ['date'],
-      where: { ownerUserId: ownerId, date: dateRange },
+      where: {
+        ownerUserId: ownerId,
+        date: dateRange,
+        source: { not: 'google_ads_api' },
+      },
       _sum: { cost: true, clicks: true },
       _count: { _all: true },
       orderBy: { date: 'asc' },

@@ -28,6 +28,7 @@ import { persistPaymentHalvesByAccountOwner } from './settlement-commission-pers
 import {
   linkbuxZeroAggregateHint,
   shouldPersistPaymentSyncLine,
+  splitPaymentHalvesForPersist,
 } from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
 
@@ -199,8 +200,9 @@ export class SettlementLinkbuxPaymentsSyncService {
         }
 
         if (shouldPersistPaymentSyncLine(receivable, actual, fetchedRowCount)) {
-          receivableBatch[key] = receivable;
-          actualBatch[key] = actual;
+          const split = splitPaymentHalvesForPersist(receivable, actual);
+          if (split.receivable) receivableBatch[key] = split.receivable;
+          if (split.actual) actualBatch[key] = split.actual;
           if (lineError && aggSum > 0) {
             lineError = undefined;
           }

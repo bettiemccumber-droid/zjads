@@ -13,6 +13,10 @@ import { monthToDateRange } from './settlement-monthly.util';
 import { SettlementActualCommissionService } from './settlement-actual-commission.service';
 import { SettlementReceivableCommissionService } from './settlement-receivable-commission.service';
 import { persistPaymentHalvesByAccountOwner } from './settlement-commission-persist.util';
+import {
+  shouldPersistPaymentSyncLine,
+  splitPaymentHalvesForPersist,
+} from './settlement-payment-sync-feedback.util';
 import { canEditSettlementActualCommission } from './settlement-report-scope.util';
 
 export interface PartnermaticPaymentsSyncLineResult {
@@ -116,21 +120,26 @@ export class SettlementPartnermaticPaymentsSyncService {
           month,
         );
 
-        receivableBatch[key] = receivable;
-        actualBatch[key] = actual;
-        const lineError =
+        const detailCount = summaryRows.length + paidRows.length + validationRows.length;
+        let lineError =
           summaryError && !hasSummary
             ? summaryError
             : detailError && !hasSummary && receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2 <= 0
               ? detailError
               : undefined;
+        if (shouldPersistPaymentSyncLine(receivable, actual, detailCount)) {
+          const split = splitPaymentHalvesForPersist(receivable, actual);
+          if (split.receivable) receivableBatch[key] = split.receivable;
+          if (split.actual) actualBatch[key] = split.actual;
+          lineError = undefined;
+        }
         synced.push({
           channelAccountId: account.id,
           displayName: account.displayName,
           affiliateAlias: account.affiliateAlias,
           receivable,
           actual,
-          detailRowCount: summaryRows.length + paidRows.length + validationRows.length,
+          detailRowCount: detailCount,
           error: lineError,
         });
       } catch (err) {

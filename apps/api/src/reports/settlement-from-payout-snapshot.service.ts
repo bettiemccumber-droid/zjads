@@ -11,7 +11,10 @@ import {
   aggregatePayoutSnapshotForSettlement,
   parsePayoutSnapshotPaymentsJson,
 } from './settlement-from-payout-snapshot.util';
-import { shouldPersistPaymentSyncLine } from './settlement-payment-sync-feedback.util';
+import {
+  shouldPersistPaymentSyncLine,
+  splitPaymentHalvesForPersist,
+} from './settlement-payment-sync-feedback.util';
 
 export interface PayoutSnapshotImportLine {
   channelAccountId: number;
@@ -121,8 +124,9 @@ export class SettlementFromPayoutSnapshotService {
           ? `打款缓存曾报错：${snap.lastError.trim().slice(0, 120)}`
           : undefined;
       if (shouldPersistPaymentSyncLine(receivable, actual, lines.length)) {
-        receivableBatch[key] = receivable;
-        actualBatch[key] = actual;
+        const split = splitPaymentHalvesForPersist(receivable, actual);
+        if (split.receivable) receivableBatch[key] = split.receivable;
+        if (split.actual) actualBatch[key] = split.actual;
         lineError = undefined;
       }
 

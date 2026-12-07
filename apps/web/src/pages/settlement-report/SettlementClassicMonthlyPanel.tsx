@@ -390,7 +390,7 @@ export default function SettlementClassicMonthlyPanel({
     setPaymentsSyncNote({
       type: 'info',
       text: companyWide
-        ? '正在为全员填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单补…'
+        ? '正在为全员填入：只读佣金打款缓存 + 本月订单补应收（不打联盟）…'
         : '正在填入：实收优先佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单补…',
     });
     try {
@@ -401,7 +401,7 @@ export default function SettlementClassicMonthlyPanel({
       const { data } = await api.post<ApiResult<PaymentsSyncResult>>(
         '/reports/settlement-monthly/sync-all-payments',
         body,
-        { timeout: 300_000 },
+        { timeout: companyWide ? 120_000 : 300_000 },
       );
       if (!data.success) {
         setPaymentsSyncNote({ type: 'error', text: data.message || '打款同步失败' });
@@ -442,7 +442,7 @@ export default function SettlementClassicMonthlyPanel({
       });
       setPaymentsSyncNote({
         type: 'info',
-        text: '正在为全员填应收/实收（实收先读打款缓存）…',
+        text: '正在为全员填应收/实收（只读打款缓存 + 订单补应收，不打联盟）…',
       });
     } else {
       setAdSpendSyncNote({ type: 'info', text: '正在同步 Google 广告费…' });
@@ -1319,7 +1319,7 @@ export default function SettlementClassicMonthlyPanel({
           <Tooltip
             title={
               isAdmin && scopeUserId == null
-                ? '全公司：实收默认取佣金打款缓存；仅缓存无该月 Paid 时才打联盟'
+                ? '全公司：只读佣金打款缓存 + 订单补应收，绝不打联盟；缺实收请先在「佣金打款」同步，或改选员工'
                 : '实收默认取佣金打款缓存；无该月 Paid 才打联盟；应收按本月订单（与账期同月）补'
             }
           >

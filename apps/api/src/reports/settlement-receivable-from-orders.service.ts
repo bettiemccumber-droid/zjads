@@ -55,19 +55,32 @@ export class SettlementReceivableFromOrdersService {
     const lte = new Date(`${endDate}T23:59:59.999Z`);
     const accountIds = accounts.map((a) => a.id);
 
+    /**
+     * 全公司回填不读 rawPayload（体积大、易超时）；按 normalizedStatus 归桶即可。
+     * 单员工仍读 _commissionBreakdown，兼容 LH 等同单混状态。
+     */
+    const companyWide = isCompanyWideScope(user, queryUserId);
     const orders = await this.prisma.affiliateOrder.findMany({
       where: {
         channelAccountId: { in: accountIds },
         orderDate: { gte, lte },
       },
-      select: {
-        channelAccountId: true,
-        commission: true,
-        orderDate: true,
-        confirmDate: true,
-        normalizedStatus: true,
-        rawPayload: true,
-      },
+      select: companyWide
+        ? {
+            channelAccountId: true,
+            commission: true,
+            orderDate: true,
+            confirmDate: true,
+            normalizedStatus: true,
+          }
+        : {
+            channelAccountId: true,
+            commission: true,
+            orderDate: true,
+            confirmDate: true,
+            normalizedStatus: true,
+            rawPayload: true,
+          },
     });
 
     const halves = aggregateReceivableHalvesFromOrders(orders, month);

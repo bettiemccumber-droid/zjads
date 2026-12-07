@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { AuthUser } from '../common/ownership.util';
+import { AuthUser, isCompanyWideScope } from '../common/ownership.util';
 import { SettlementCollabglowPaymentsSyncService } from './settlement-collabglow-payments-sync.service';
 import { SettlementBrandsparkhubPaymentsSyncService } from './settlement-brandsparkhub-payments-sync.service';
 import { SettlementFamestaPaymentsSyncService } from './settlement-famesta-payments-sync.service';
@@ -61,12 +61,15 @@ export class SettlementAllPaymentsSyncService {
   ): Promise<AllPaymentsSyncResult> {
     /**
      * 实收默认只读「佣金打款」缓存（快，不拖垮结算页）。
-     * 仅当缓存该月无 Paid/Request，或显式 live=true 时，才按月打联盟。
+     * 全公司范围禁止自动打联盟（会卡死）；仅显式 live=true 且非全公司时才按月打联盟。
+     * 单员工：缓存该月无 Paid/Request，或 live=true 时才打联盟。
      */
+    const companyWide = isCompanyWideScope(user, queryUserId);
     const fromCache = await this.syncFromPayoutSnapshot(user, month, queryUserId);
     let result = fromCache;
     const cacheHasPayout = sumPaymentsUsd(fromCache) > 0;
-    const needLive = opts?.live === true || !cacheHasPayout;
+    const needLive =
+      !companyWide && (opts?.live === true || !cacheHasPayout);
 
     if (needLive) {
       const live = await this.syncFromLiveApis(user, month, queryUserId);
@@ -87,7 +90,10 @@ export class SettlementAllPaymentsSyncService {
         result = live;
       }
     } else {
-      result = { ...fromCache, actualFromPayoutCache: sumActualUsd(fromCache) > 0 };
+      result = {
+        ...fromCache,
+        actualFromPayoutCache: sumActualUsd(fromCache) > 0,
+      };
     }
 
     /** 每次核算末尾用本月订单补应收（本地库，不打联盟） */

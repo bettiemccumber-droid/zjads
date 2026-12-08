@@ -14,7 +14,7 @@ import { SettlementAdSpendService } from './settlement-ad-spend.service';
 import { SettlementUsdCnyRateService } from './settlement-usd-cny-rate.service';
 import { parseLinkedCustomerIds } from '../ad-sources/linked-customer-ids.util';
 import {
-  settlementColumnDisplayLabel,
+  groupSettlementAccountColumns,
   sortSettlementColumns,
 } from './settlement-column-order.util';
 import { monthToDateRange, roundMoney, utcMonthKey, yearToDateRange } from './settlement-monthly.util';
@@ -643,33 +643,34 @@ export class SettlementMonthlyReportService {
     });
     if (!accounts.length) return empty;
 
-    const aliasCounts = new Map<string, number>();
-    for (const a of accounts) {
-      const alias = (a.affiliateAlias || 'default').toLowerCase();
-      aliasCounts.set(`${a.platform.code}|${alias}`, (aliasCounts.get(`${a.platform.code}|${alias}`) ?? 0) + 1);
-    }
-    const aliasSeen = new Map<string, number>();
-
-    const columns: SettlementMonthlyColumn[] = sortSettlementColumns(
-      accounts.map((a) => {
-        const alias = (a.affiliateAlias || 'default').toLowerCase();
-        const groupKey = `${a.platform.code}|${alias}`;
-        const dupIndex = aliasSeen.get(groupKey) ?? 0;
-        aliasSeen.set(groupKey, dupIndex + 1);
-        const dupCount = aliasCounts.get(groupKey) ?? 1;
-        const name = a.displayName?.trim() || a.externalChannelId || `#${a.id}`;
-        return {
-          key: String(a.id),
-          label: settlementColumnDisplayLabel(alias, a.platform.code, dupIndex, dupCount),
-          affiliateAlias: alias,
-          platformCode: a.platform.code,
-          platformName: a.platform.name,
-          accountHint: name,
-          ownerUserId: a.ownerUserId,
-          ownerUsername: a.ownerUser.username,
-        };
-      }),
+    const groups = sortSettlementColumns(
+      groupSettlementAccountColumns(
+        accounts.map((account) => ({
+          id: account.id,
+          ownerUserId: account.ownerUserId,
+          platformCode: account.platform.code,
+          platformName: account.platform.name,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          ownerUsername: account.ownerUser.username,
+        })),
+      ),
     );
+    const columnKeyByAccount = new Map<number, string>();
+    for (const group of groups) {
+      for (const memberId of group.memberIds) columnKeyByAccount.set(memberId, group.key);
+    }
+
+    const columns: SettlementMonthlyColumn[] = groups.map((group) => ({
+      key: group.key,
+      label: group.label,
+      affiliateAlias: group.affiliateAlias,
+      platformCode: group.platformCode,
+      platformName: group.platformName,
+      accountHint: group.accountHint,
+      ownerUserId: group.ownerUserId,
+      ownerUsername: group.ownerUsername,
+    }));
 
     const accountIds = accounts.map((a) => a.id);
     const orderDate = buildOrderDateRangeFilter(startDate, endDate);
@@ -694,7 +695,7 @@ export class SettlementMonthlyReportService {
     };
 
     for (const o of orders) {
-      const accountKey = String(o.channelAccountId);
+      const accountKey = columnKeyByAccount.get(o.channelAccountId) ?? String(o.channelAccountId);
       const b = ensure(accountKey);
       const comm = Number(o.commission);
       const buckets = resolveOrderCommissionBuckets(o);
@@ -723,29 +724,36 @@ export class SettlementMonthlyReportService {
         ? (await this.payoutSnapshots.readHalvesForOwners(ownerIds, [month])).get(month)
         : undefined;
 
+    const addHalf = (
+      target: Record<string, number>,
+      accountId: number,
+      amount: number,
+    ) => {
+      const colKey = columnKeyByAccount.get(accountId) ?? String(accountId);
+      target[colKey] = roundMoney((target[colKey] ?? 0) + amount);
+    };
+
     const recvH1: Record<string, number> = {};
     const recvH2: Record<string, number> = {};
-    for (const col of columns) {
-      const half = overrides?.receivableHalves
-        ? pickOverrideHalf(overrides.receivableHalves, col.key)
-        : (live?.receivable[col.key] ?? { usdH1: 0, usdH2: 0 });
-      recvH1[col.key] = roundMoney(half.usdH1);
-      recvH2[col.key] = roundMoney(half.usdH2);
+    const actualH1: Record<string, number> = {};
+    const actualH2: Record<string, number> = {};
+    for (const account of accounts) {
+      const recv = overrides?.receivableHalves
+        ? pickOverrideHalf(overrides.receivableHalves, String(account.id))
+        : (live?.receivable[String(account.id)] ?? { usdH1: 0, usdH2: 0 });
+      const actual = overrides?.actualHalves
+        ? pickOverrideHalf(overrides.actualHalves, String(account.id))
+        : (live?.actual[String(account.id)] ?? { usdH1: 0, usdH2: 0 });
+      addHalf(recvH1, account.id, recv.usdH1);
+      addHalf(recvH2, account.id, recv.usdH2);
+      addHalf(actualH1, account.id, actual.usdH1);
+      addHalf(actualH2, account.id, actual.usdH2);
     }
     const recvTotal: Record<string, number> = {};
     for (const col of columns) {
       recvTotal[col.key] = roundMoney((recvH1[col.key] ?? 0) + (recvH2[col.key] ?? 0));
     }
 
-    const actualH1: Record<string, number> = {};
-    const actualH2: Record<string, number> = {};
-    for (const col of columns) {
-      const half = overrides?.actualHalves
-        ? pickOverrideHalf(overrides.actualHalves, col.key)
-        : (live?.actual[col.key] ?? { usdH1: 0, usdH2: 0 });
-      actualH1[col.key] = roundMoney(half.usdH1);
-      actualH2[col.key] = roundMoney(half.usdH2);
-    }
     const actualTotalVals: Record<string, number> = {};
     for (const col of columns) {
       actualTotalVals[col.key] = roundMoney((actualH1[col.key] ?? 0) + (actualH2[col.key] ?? 0));
@@ -753,10 +761,12 @@ export class SettlementMonthlyReportService {
 
     const payeeText: Record<string, string> = {};
     const bankText: Record<string, string> = {};
-    for (const a of accounts) {
-      const key = String(a.id);
-      payeeText[key] = (a.settlementPayeeName ?? '').trim();
-      bankText[key] = (a.settlementBankAccount ?? '').trim();
+    for (const group of groups) {
+      const members = accounts.filter((account) => group.memberIds.includes(account.id));
+      const payee = members.map((account) => (account.settlementPayeeName ?? '').trim()).find(Boolean) ?? '';
+      const bank = members.map((account) => (account.settlementBankAccount ?? '').trim()).find(Boolean) ?? '';
+      payeeText[group.key] = payee;
+      bankText[group.key] = bank;
     }
 
     const matrixRows: SettlementMonthlyMatrixRow[] = [

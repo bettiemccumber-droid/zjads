@@ -5,8 +5,10 @@ import {
   keepSharedWalletAmount,
   parsePayoutSnapshotPaymentsJson,
   payoutWalletFingerprint,
+  payoutWalletPaymentIds,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
+  sharedWalletChannelIdsToZero,
 } from './settlement-from-payout-snapshot.util';
 
 const agg = aggregatePayoutSnapshotForSettlement(
@@ -208,5 +210,55 @@ assert.strictEqual(keepSharedWalletAmount(seen, 8, 'rewardoo', fp), false);
 assert.strictEqual(keepSharedWalletAmount(seen, 9, 'rewardoo', fp), true);
 assert.strictEqual(keepSharedWalletAmount(seen, 8, 'linkbux', fp), true);
 assert.strictEqual(keepSharedWalletAmount(seen, 8, 'rewardoo', null), true);
+
+const rwLines = [
+  { paymentId: '8248127', paidDate: '2026-11-11', requestDate: '2026-11-05', amountUsd: 161.1, status: 'withdrawn' },
+  { paymentId: '8248758', paidDate: '2026-11-23', requestDate: '2026-11-15', amountUsd: 186.83, status: 'withdrawn' },
+];
+assert.deepStrictEqual(payoutWalletPaymentIds(rwLines), ['8248127', '8248758']);
+assert.deepStrictEqual(payoutWalletPaymentIds([{ paymentId: '', paidDate: null, requestDate: null, amountUsd: 94.85, status: 'available' }]), []);
+
+/** 同一账号两个频道，打款单号一样，只留一栏 */
+const duplicateIds = sharedWalletChannelIdsToZero([
+  { id: 1, ownerUserId: 8, platformCode: 'rewardoo', accountName: 'ajiusblogs', loginUsername: '', paymentIds: ['8248127', '8248758'], fingerprint: null, monthUsd: 347.93, syncedAtMs: 1 },
+  { id: 2, ownerUserId: 8, platformCode: 'rewardoo', accountName: 'ajiusblogs', loginUsername: '', paymentIds: ['8248127', '8248758'], fingerprint: null, monthUsd: 347.93, syncedAtMs: 1 },
+]);
+assert.deepStrictEqual(duplicateIds, [2]);
+
+/** 快照不完全一样，但单号有交集，仍是同一次提现 */
+const overlapIds = sharedWalletChannelIdsToZero([
+  { id: 3, ownerUserId: 8, platformCode: 'linkbux', accountName: 'haihaih', loginUsername: '', paymentIds: ['18667', '18001'], fingerprint: null, monthUsd: 2957.62, syncedAtMs: 2 },
+  { id: 4, ownerUserId: 8, platformCode: 'linkbux', accountName: 'haihaih-old', loginUsername: '', paymentIds: ['18667'], fingerprint: null, monthUsd: 100, syncedAtMs: 1 },
+]);
+assert.deepStrictEqual(overlapIds, [4]);
+
+/** 账号名相同、都没存登录，也只留金额更大的一栏 */
+const sameName = sharedWalletChannelIdsToZero([
+  { id: 11, ownerUserId: 8, platformCode: 'partnermatic', accountName: 'bettiem', loginUsername: '', paymentIds: [], fingerprint: null, monthUsd: 0, syncedAtMs: 1 },
+  { id: 12, ownerUserId: 8, platformCode: 'partnermatic', accountName: 'Bettiem', loginUsername: '', paymentIds: ['8267854'], fingerprint: null, monthUsd: 555.68, syncedAtMs: 2 },
+]);
+assert.deepStrictEqual(sameName, [11]);
+
+/** 同名但登录名不同，且单号没有交集，是两个账号 */
+const differentLogins = sharedWalletChannelIdsToZero([
+  { id: 21, ownerUserId: 8, platformCode: 'linkhaitao', accountName: 'haihai', loginUsername: 'haihai-a', paymentIds: ['111'], fingerprint: null, monthUsd: 10, syncedAtMs: 1 },
+  { id: 22, ownerUserId: 8, platformCode: 'linkhaitao', accountName: 'haihai', loginUsername: 'haihai-b', paymentIds: ['222'], fingerprint: null, monthUsd: 20, syncedAtMs: 2 },
+]);
+assert.deepStrictEqual(differentLogins, []);
+
+/** 另一个员工、另一个平台不并进去 */
+const separate = sharedWalletChannelIdsToZero([
+  { id: 31, ownerUserId: 8, platformCode: 'rewardoo', accountName: 'ajiusblogs', loginUsername: '', paymentIds: ['8248127'], fingerprint: null, monthUsd: 161.1, syncedAtMs: 1 },
+  { id: 32, ownerUserId: 9, platformCode: 'rewardoo', accountName: 'ajiusblogs', loginUsername: '', paymentIds: ['8248127'], fingerprint: null, monthUsd: 161.1, syncedAtMs: 1 },
+  { id: 33, ownerUserId: 8, platformCode: 'linkbux', accountName: 'ajiusblogs', loginUsername: '', paymentIds: ['8248127'], fingerprint: null, monthUsd: 161.1, syncedAtMs: 1 },
+]);
+assert.deepStrictEqual(separate, []);
+
+/** 账号名不同，但缓存指纹相同，仍只记一次 */
+const sameSnapshot = sharedWalletChannelIdsToZero([
+  { id: 41, ownerUserId: 8, platformCode: 'rewardoo', accountName: 'rw-a', loginUsername: '', paymentIds: [], fingerprint: '61094|', monthUsd: 610.94, syncedAtMs: 1 },
+  { id: 42, ownerUserId: 8, platformCode: 'rewardoo', accountName: 'rw-b', loginUsername: '', paymentIds: [], fingerprint: '61094|', monthUsd: 610.94, syncedAtMs: 1 },
+]);
+assert.deepStrictEqual(sameSnapshot, [42]);
 
 console.log('settlement-from-payout-snapshot.util.test.ts: ok');

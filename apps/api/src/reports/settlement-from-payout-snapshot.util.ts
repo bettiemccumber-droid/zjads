@@ -193,6 +193,152 @@ export function payoutWalletFingerprint(
   return `${open}|${parts.join(';')}`;
 }
 
+export interface SharedWalletChannelInput {
+  id: number;
+  ownerUserId: number;
+  platformCode: string;
+  /** 渠道账号上的联盟账号名 */
+  accountName: string;
+  /** 佣金打款里保存的后台登录名。空表示未保存。 */
+  loginUsername: string;
+  paymentIds: string[];
+  /** 整份打款快照指纹。相同则是同一份缓存，账号名不同也只记一次。 */
+  fingerprint: string | null;
+  /** 本月应收加实收，用来留下更全的那一栏 */
+  monthUsd: number;
+  syncedAtMs: number;
+}
+
+/**
+ * 打款单号。空的和 0 不是提现单，不拿来判断是不是同一个钱包。
+ */
+export function payoutWalletPaymentIds(lines: PayoutSnapshotPaymentLine[]): string[] {
+  const ids = new Set<string>();
+  for (const line of lines) {
+    const id = String(line.paymentId ?? '').trim();
+    if (!/^\d+$/.test(id) || id === '0') continue;
+    ids.add(id);
+  }
+  return [...ids];
+}
+
+/**
+ * 多频道账号提现是一起的，报表只保留一栏应收/实收。
+ * 同一员工、同一平台下，下面任一情况都算同一个钱包：
+ * 打款单号有交集；整份打款快照相同；后台登录名相同；账号名相同且没有两个不同的登录名。
+ * @returns 要清零的频道 id
+ */
+export function sharedWalletChannelIdsToZero(channels: SharedWalletChannelInput[]): number[] {
+  const n = channels.length;
+  if (n < 2) return [];
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    let cursor = i;
+    while (parent[cursor] !== cursor) {
+      const next = parent[cursor];
+      parent[cursor] = root;
+      cursor = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  const norm = (value: string) => value.trim().toLowerCase();
+
+  const loginBuckets = new Map<string, number>();
+  const paymentBuckets = new Map<string, number>();
+  const fingerprintBuckets = new Map<string, number>();
+  const nameGroups = new Map<string, number[]>();
+
+  for (let i = 0; i < n; i++) {
+    const channel = channels[i];
+    const scope = `${channel.ownerUserId}|${norm(channel.platformCode)}`;
+    const login = norm(channel.loginUsername);
+    if (login) {
+      const key = `${scope}|${login}`;
+      const prev = loginBuckets.get(key);
+      if (prev == null) loginBuckets.set(key, i);
+      else union(prev, i);
+    }
+    for (const id of channel.paymentIds) {
+      const key = `${scope}|${id}`;
+      const prev = paymentBuckets.get(key);
+      if (prev == null) paymentBuckets.set(key, i);
+      else union(prev, i);
+    }
+    if (channel.fingerprint) {
+      const key = `${scope}|${channel.fingerprint}`;
+      const prev = fingerprintBuckets.get(key);
+      if (prev == null) fingerprintBuckets.set(key, i);
+      else union(prev, i);
+    }
+    const name = norm(channel.accountName);
+    if (!name) continue;
+    const key = `${scope}|${name}`;
+    const group = nameGroups.get(key);
+    if (group) group.push(i);
+    else nameGroups.set(key, [i]);
+  }
+
+  for (const group of nameGroups.values()) {
+    if (group.length < 2) continue;
+    const logins = new Set(
+      group.map((index) => norm(channels[index].loginUsername)).filter(Boolean),
+    );
+    if (logins.size <= 1) {
+      for (let i = 1; i < group.length; i++) union(group[0], group[i]);
+      continue;
+    }
+    const byLogin = new Map<string, number>();
+    for (const index of group) {
+      const login = norm(channels[index].loginUsername);
+      if (!login) continue;
+      const prev = byLogin.get(login);
+      if (prev == null) byLogin.set(login, index);
+      else union(prev, index);
+    }
+  }
+
+  const members = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    const list = members.get(root);
+    if (list) list.push(i);
+    else members.set(root, [i]);
+  }
+
+  const zero: number[] = [];
+  for (const list of members.values()) {
+    if (list.length < 2) continue;
+    let keep = list[0];
+    for (const index of list.slice(1)) {
+      if (preferSharedWalletChannel(channels[index], channels[keep])) keep = index;
+    }
+    for (const index of list) {
+      if (index !== keep) zero.push(channels[index].id);
+    }
+  }
+  return zero;
+}
+
+/**
+ * 同一钱包里留下本月金额更大的频道。金额相同则留下同步更新的，再相同留下 id 更小的。
+ */
+function preferSharedWalletChannel(
+  candidate: SharedWalletChannelInput,
+  current: SharedWalletChannelInput,
+): boolean {
+  const amountGap = candidate.monthUsd - current.monthUsd;
+  if (Math.abs(amountGap) > 0.009) return amountGap > 0;
+  if (candidate.syncedAtMs !== current.syncedAtMs) return candidate.syncedAtMs > current.syncedAtMs;
+  return candidate.id < current.id;
+}
+
 /**
  * 同一员工、同一平台、同一打款指纹只保留第一笔。
  * 多频道共用一个钱包时，后面的频道不再记这笔应收/实收。

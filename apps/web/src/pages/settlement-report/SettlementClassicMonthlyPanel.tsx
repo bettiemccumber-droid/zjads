@@ -1535,7 +1535,7 @@ export default function SettlementClassicMonthlyPanel({
                     </tr>
                     <tr>
                       <th colSpan={2} className="sr-head-side sr-sticky-left">
-                        {isSummaryView ? '渠道数' : '账号名称'}
+                        {isSummaryView ? '渠道数' : '平台'}
                       </th>
                       {cols.map((c) => (
                         <th key={`${c.key}-acc`} colSpan={2} className="sr-channel-sub">

@@ -11,11 +11,12 @@ import { SettlementReceivableFromOrdersService } from './settlement-receivable-f
 import {
   aggregatePayoutSnapshotForSettlement,
   dropMisfiledRewardooInProgressLines,
-  keepSharedWalletAmount,
   parsePayoutSnapshotPaymentsJson,
   payoutWalletFingerprint,
+  payoutWalletPaymentIds,
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
+  sharedWalletChannelIdsToZero,
 } from './settlement-from-payout-snapshot.util';
 /**
  * 快照上的在途合计。非正数当 0。
@@ -186,14 +187,28 @@ export class SettlementFromPayoutSnapshotService {
         })
       : [];
     const snapByAccount = new Map(snapshots.map((s) => [s.channelAccountId, s]));
+    const logins = accountIds.length
+      ? await this.prisma.commissionPayoutLogin.findMany({
+          where: { channelAccountId: { in: accountIds } },
+          select: { channelAccountId: true, username: true },
+        })
+      : [];
+    const loginByAccount = new Map(logins.map((login) => [login.channelAccountId, login.username]));
     const receivableBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const actualBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const synced: PayoutSnapshotImportLine[] = [];
-    /** 同一钱包已经记过的频道，避免多频道把同一笔在途加总 */
-    const seenWallets = new Set<string>();
+    const evaluated: Array<{
+      account: (typeof accounts)[number];
+      lines: ReturnType<typeof parsePayoutSnapshotPaymentsJson>;
+      receivable: { usdH1: number; usdH2: number };
+      actual: { usdH1: number; usdH2: number };
+      lineError: string | undefined;
+      cacheFailedEmpty: boolean;
+      monthSum: number;
+      syncedAtMs: number;
+    }> = [];
 
     for (const account of accounts) {
-      const key = String(account.id);
       const snap = snapByAccount.get(account.id);
       if (!snap) {
         synced.push({
@@ -241,37 +256,67 @@ export class SettlementFromPayoutSnapshotService {
       }
       const monthSum = receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
       const cacheFailedEmpty = Boolean(snap.lastError?.trim()) && monthSum <= 0;
-      let lineError: string | undefined =
-        snap.lastError?.trim()
-          ? `打款缓存曾报错：${snap.lastError.trim().slice(0, 120)}`
-          : undefined;
-      const keepWallet = keepSharedWalletAmount(
-        seenWallets,
-        account.ownerUserId,
-        account.platform.code,
-        payoutWalletFingerprint(lines, Number(snap.paymentInProgressUsd)),
-      );
-      if (!keepWallet) {
+      const lineError = snap.lastError?.trim()
+        ? `打款缓存曾报错：${snap.lastError.trim().slice(0, 120)}`
+        : undefined;
+      evaluated.push({
+        account,
+        lines,
+        receivable,
+        actual,
+        lineError,
+        cacheFailedEmpty,
+        monthSum,
+        syncedAtMs: snap.syncedAt?.getTime?.() ?? 0,
+      });
+    }
+
+    /**
+     * 多 channel 共用一次提现。同一账号的应收/实收只留金额更全的那一栏，其余清零。
+     */
+    const zeroIds = new Set(
+      sharedWalletChannelIdsToZero(
+        evaluated.map((row) => ({
+          id: row.account.id,
+          ownerUserId: row.account.ownerUserId,
+          platformCode: row.account.platform.code,
+          accountName: row.account.displayName,
+          loginUsername: loginByAccount.get(row.account.id) ?? '',
+          paymentIds: payoutWalletPaymentIds(row.lines),
+          fingerprint: payoutWalletFingerprint(
+            row.lines,
+            Number(snapByAccount.get(row.account.id)?.paymentInProgressUsd),
+          ),
+          monthUsd: row.monthSum,
+          syncedAtMs: row.syncedAtMs,
+        })),
+      ),
+    );
+
+    for (const row of evaluated) {
+      const key = String(row.account.id);
+      let receivable = row.receivable;
+      let actual = row.actual;
+      let lineError = row.lineError;
+      if (zeroIds.has(row.account.id) || row.cacheFailedEmpty) {
         receivable = { usdH1: 0, usdH2: 0 };
         actual = { usdH1: 0, usdH2: 0 };
-        lineError = undefined;
-      } else if (cacheFailedEmpty) {
-        receivable = { usdH1: 0, usdH2: 0 };
-        actual = { usdH1: 0, usdH2: 0 };
-      } else if (monthSum > 0) {
+        if (zeroIds.has(row.account.id)) lineError = undefined;
+      } else if (row.monthSum > 0) {
         lineError = undefined;
       }
       receivableBatch[key] = receivable;
       actualBatch[key] = actual;
+      const snap = snapByAccount.get(row.account.id);
       synced.push({
-        channelAccountId: account.id,
-        displayName: account.displayName,
-        affiliateAlias: account.affiliateAlias,
-        platformCode: account.platform.code,
+        channelAccountId: row.account.id,
+        displayName: row.account.displayName,
+        affiliateAlias: row.account.affiliateAlias,
+        platformCode: row.account.platform.code,
         receivable,
         actual,
-        paymentRowCount: lines.length,
-        syncedAt: snap.syncedAt?.toISOString?.() ?? null,
+        paymentRowCount: row.lines.length,
+        syncedAt: snap?.syncedAt?.toISOString?.() ?? null,
         error: lineError,
       });
     }

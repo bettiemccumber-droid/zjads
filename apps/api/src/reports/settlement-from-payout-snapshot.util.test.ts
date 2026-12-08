@@ -73,6 +73,37 @@ assert.strictEqual(decCard.receivableH1, 608.17);
 assert.strictEqual(decCard.receivableH2, 0);
 assert.strictEqual(decCard.actualH1, 0);
 
+const toBePaid = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paymentId: '8267853',
+      paidDate: null,
+      requestDate: '2026-12-05',
+      amountUsd: 961.67,
+      status: 'toBePaid',
+    },
+    {
+      paymentId: '8267553',
+      paidDate: null,
+      requestDate: '2026-12-05',
+      amountUsd: 1324.82,
+      status: 'To be Paid',
+    },
+    {
+      paymentId: '8249068',
+      paidDate: '2026-11-20',
+      requestDate: '2026-11-15',
+      amountUsd: 955.7,
+      status: 'paid',
+    },
+  ],
+  '2026-12',
+);
+assert.strictEqual(toBePaid.receivableH1, 2286.49);
+assert.strictEqual(toBePaid.receivableH2, 0);
+assert.strictEqual(toBePaid.actualH1, 0);
+assert.strictEqual(toBePaid.actualH2, 0);
+
 const placed = placeOpenInProgressInMonth(608.17, '2026-12', '2026-12-05');
 assert.strictEqual(placed?.usdH1, 608.17);
 assert.strictEqual(placed?.usdH2, 0);

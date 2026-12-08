@@ -351,6 +351,21 @@ model CommissionPayoutSnapshot {
   @@map("commission_payout_snapshots")
 }
 
+/**
+ * 佣金打款专用的联盟后台登录。
+ * 与渠道 API token 分开存放，订单采集和广告不会读取这里。
+ */
+model CommissionPayoutLogin {
+  id               Int      @id @default(autoincrement())
+  channelAccountId Int      @unique @map("channel_account_id")
+  username         String   @db.VarChar(255)
+  passwordEnc      String   @map("password_enc") @db.Text
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("commission_payout_logins")
+}
+
 /** 结算报表 · 实收佣金手工录入（按报表 scope + 月 + 联盟序号列） */
 model SettlementActualCommission {
   id           Int      @id @default(autoincrement())

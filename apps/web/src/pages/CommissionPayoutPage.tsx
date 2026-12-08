@@ -5,6 +5,8 @@ import {
   Col,
   DatePicker,
   Empty,
+  Input,
+  Modal,
   Row,
   Select,
   Space,
@@ -46,6 +48,8 @@ interface AccountBlock {
   };
   error?: string;
   note?: string;
+  payoutLoginSaved?: boolean;
+  payoutLoginUsername?: string;
 }
 
 interface PayoutOverview {
@@ -94,6 +98,26 @@ function fmtUsd(v: number | null | undefined) {
   return `$${Number(v).toFixed(2)}`;
 }
 
+/**
+ * 打款状态标签。接口原文 toBePaid 含有 paid，不能按已支付画成绿色。
+ */
+function PaymentStatusTag(props: { status: string }) {
+  const raw = props.status?.trim() || '—';
+  const compact = raw.replace(/[\s_-]/g, '').toLowerCase();
+  const open =
+    compact === 'tobepaid' ||
+    compact === 'pending' ||
+    compact === 'onhold' ||
+    compact === 'inprogress' ||
+    compact === 'paymentinprogress' ||
+    compact === 'processing' ||
+    compact === 'submitted';
+  const paid =
+    !open && /^(paid|success|successed|completed|withdrawn)$/.test(compact);
+  const label = compact === 'tobepaid' ? 'To be Paid' : raw;
+  return <Tag color={open ? 'processing' : paid ? 'success' : 'default'}>{label}</Tag>;
+}
+
 function fmtSyncedAt(iso: string | null | undefined) {
   if (!iso) return '尚未同步';
   const d = dayjs(iso);
@@ -114,6 +138,10 @@ export default function CommissionPayoutPage() {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [data, setData] = useState<PayoutOverview | null>(null);
+  const [captchaOpen, setCaptchaOpen] = useState(false);
+  const [captchaImage, setCaptchaImage] = useState('');
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
 
   const monthStr = month ? month.format('YYYY-MM') : undefined;
 
@@ -165,12 +193,12 @@ export default function CommissionPayoutPage() {
     }
   }, [buildParams]);
 
-  const sync = useCallback(async () => {
+  const sync = useCallback(async (captcha?: string) => {
     setSyncing(true);
     try {
       const { data: res } = await api.post<ApiResult<PayoutOverview>>(
         '/reports/commission-payout/sync',
-        null,
+        { captchaCode: captcha?.trim() || undefined },
         { params: buildParams(), timeout: 300_000 },
       );
       if (!res.success) {
@@ -189,6 +217,43 @@ export default function CommissionPayoutPage() {
       setSyncing(false);
     }
   }, [buildParams]);
+
+  /**
+   * 打开 LinkHaitao 这一次的验证码。图片由本系统向联盟后台现取。
+   */
+  const loadCaptcha = useCallback(async () => {
+    setCaptchaLoading(true);
+    try {
+      const { data: res } = await api.get<ApiResult<{ image: string }>>(
+        '/reports/commission-payout/linkhaitao-captcha',
+        { timeout: 30_000 },
+      );
+      if (!res.success || !res.data.image) {
+        message.error(res.message || '验证码获取失败');
+        return;
+      }
+      setCaptchaImage(res.data.image);
+    } catch {
+      message.error('验证码获取失败');
+    } finally {
+      setCaptchaLoading(false);
+    }
+  }, []);
+
+  /**
+   * LinkHaitao 已保存登录时先要验证码。其他平台直接同步。
+   */
+  const startSync = useCallback(() => {
+    const needsCaptcha =
+      platform === 'linkhaitao' && (data?.accounts.some((account) => account.payoutLoginSaved) ?? false);
+    if (!needsCaptcha) {
+      void sync();
+      return;
+    }
+    setCaptchaCode('');
+    setCaptchaOpen(true);
+    void loadCaptcha();
+  }, [data?.accounts, loadCaptcha, platform, sync]);
 
   const syncAll = useCallback(async () => {
     setSyncing(true);
@@ -293,7 +358,7 @@ export default function CommissionPayoutPage() {
               icon={<CloudSyncOutlined />}
               loading={syncing}
               disabled={loading}
-              onClick={() => void sync()}
+              onClick={() => void startSync()}
             >
               同步当前
             </Button>
@@ -358,6 +423,25 @@ export default function CommissionPayoutPage() {
                     key={account.channelAccountId}
                     account={account}
                     monthFilter={monthStr}
+                    userId={isAdmin && scopeUserId ? String(scopeUserId) : undefined}
+                    onLoginSaved={(saved) => {
+                      setData((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              accounts: prev.accounts.map((item) =>
+                                item.channelAccountId === saved.channelAccountId
+                                  ? {
+                                      ...item,
+                                      payoutLoginSaved: saved.payoutLoginSaved,
+                                      payoutLoginUsername: saved.payoutLoginUsername,
+                                    }
+                                  : item,
+                              ),
+                            }
+                          : prev,
+                      );
+                    }}
                   />
                 ))
               )}
@@ -366,6 +450,42 @@ export default function CommissionPayoutPage() {
             !loading && <Empty description="暂无数据" />
           )}
         </Spin>
+        <Modal
+          title="LinkHaitao 验证码"
+          open={captchaOpen}
+          okText="登录并同步"
+          cancelText="取消"
+          confirmLoading={syncing}
+          okButtonProps={{ disabled: !captchaCode.trim() }}
+          onCancel={() => setCaptchaOpen(false)}
+          onOk={() => {
+            setCaptchaOpen(false);
+            void sync(captchaCode);
+          }}
+        >
+          <Space direction="vertical" size={12}>
+            <div>填写这一次的验证码。登录只用于读完提现记录，不保存会话。</div>
+            <Space>
+              {captchaImage ? (
+                <img src={captchaImage} alt="验证码" style={{ height: 40, border: '1px solid #f0f0f0' }} />
+              ) : null}
+              <Button loading={captchaLoading} onClick={() => void loadCaptcha()}>
+                换一张
+              </Button>
+            </Space>
+            <Input
+              value={captchaCode}
+              placeholder="验证码"
+              autoComplete="off"
+              onChange={(event) => setCaptchaCode(event.target.value)}
+              onPressEnter={() => {
+                if (!captchaCode.trim()) return;
+                setCaptchaOpen(false);
+                void sync(captchaCode);
+              }}
+            />
+          </Space>
+        </Modal>
       </Space>
     </div>
   );
@@ -402,8 +522,57 @@ function MetricTile(props: { label: string; value: string; emphasize?: boolean }
 function AccountSection(props: {
   account: AccountBlock;
   monthFilter?: string;
+  userId?: string;
+  onLoginSaved: (saved: {
+    channelAccountId: number;
+    payoutLoginSaved: boolean;
+    payoutLoginUsername: string;
+  }) => void;
 }) {
   const { account, monthFilter } = props;
+  const [loginName, setLoginName] = useState(account.payoutLoginUsername ?? '');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [savingLogin, setSavingLogin] = useState(false);
+
+  useEffect(() => {
+    setLoginName(account.payoutLoginUsername ?? '');
+  }, [account.channelAccountId, account.payoutLoginUsername]);
+
+  /**
+   * 保存联盟后台登录。密码留空则不覆盖已保存的密码。
+   */
+  async function saveLogin() {
+    setSavingLogin(true);
+    try {
+      const { data: res } = await api.put<
+        ApiResult<{
+          channelAccountId: number;
+          payoutLoginSaved: boolean;
+          payoutLoginUsername: string;
+        }>
+      >('/reports/commission-payout/login', {
+        channelAccountId: account.channelAccountId,
+        username: loginName,
+        password: loginPassword,
+        userId: props.userId,
+      });
+      if (!res.success) {
+        message.error(res.message || '保存登录失败');
+        return;
+      }
+      setLoginPassword('');
+      props.onLoginSaved(res.data);
+      message.success('已保存联盟后台登录');
+    } catch (error) {
+      const raw =
+        typeof error === 'object' && error && 'response' in error
+          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+          : undefined;
+      message.error(typeof raw === 'string' && raw ? raw : '保存登录失败');
+    } finally {
+      setSavingLogin(false);
+    }
+  }
   return (
     <section
       style={{
@@ -449,6 +618,32 @@ function AccountSection(props: {
             style={{ marginBottom: 12 }}
           />
         ) : null}
+
+        <Space wrap style={{ marginBottom: 16 }} align="end">
+          <div>
+            <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginBottom: 4 }}>
+              联盟后台登录
+              {account.payoutLoginSaved ? ` · 已保存 ${account.payoutLoginUsername}` : ' · 未保存'}
+            </div>
+            <Input
+              value={loginName}
+              placeholder="登录名"
+              autoComplete="off"
+              style={{ width: 220 }}
+              onChange={(event) => setLoginName(event.target.value)}
+            />
+          </div>
+          <Input.Password
+            value={loginPassword}
+            placeholder={account.payoutLoginSaved ? '不修改请留空' : '密码'}
+            autoComplete="new-password"
+            style={{ width: 200 }}
+            onChange={(event) => setLoginPassword(event.target.value)}
+          />
+          <Button loading={savingLogin} onClick={() => void saveLogin()}>
+            保存登录
+          </Button>
+        </Space>
 
         <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
           <Col xs={12} sm={8}>
@@ -503,11 +698,7 @@ function PaymentTable(props: {
         {
           title: '状态',
           dataIndex: 'status',
-          render: (v: string) => (
-            <Tag color={/paid/i.test(v) ? 'success' : /pending|progress/i.test(v) ? 'processing' : 'default'}>
-              {v}
-            </Tag>
-          ),
+          render: (v: string) => <PaymentStatusTag status={v} />,
         },
         { title: '类型', dataIndex: 'type' },
       ]}

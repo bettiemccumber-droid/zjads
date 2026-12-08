@@ -99,6 +99,30 @@ class SettlementYearlyQuery {
   refreshFx?: string;
 }
 
+class SaveCommissionPayoutLoginDto {
+  @IsNumber()
+  channelAccountId!: number;
+
+  @IsString()
+  username!: string;
+
+  /** 留空表示不改已保存的密码 */
+  @IsOptional()
+  @IsString()
+  password?: string;
+
+  @IsOptional()
+  @IsString()
+  userId?: string;
+}
+
+class SyncCommissionPayoutDto {
+  /** LinkHaitao 这一次的验证码。其他平台忽略。 */
+  @IsOptional()
+  @IsString()
+  captchaCode?: string;
+}
+
 class CommissionPayoutQuery {
   @IsOptional()
   @IsString()
@@ -235,16 +259,47 @@ export class ReportsController {
   async commissionPayoutSync(
     @CurrentUser() user: AuthUser,
     @Query() q: CommissionPayoutQuery,
+    @Body() body?: SyncCommissionPayoutDto,
   ) {
     const month = q.month?.trim() || undefined;
     const platform = q.platform?.trim() || 'linkbux';
     const queryUserId = q.userId ? parseInt(q.userId, 10) : undefined;
-    return ok(await this.commissionPayout.sync(user, platform, month, queryUserId));
+    return ok(
+      await this.commissionPayout.sync(user, platform, month, queryUserId, body?.captchaCode),
+    );
+  }
+
+  /**
+   * LinkHaitao 登录用的这一次验证码图片。不保存会话。
+   */
+  @Get('commission-payout/linkhaitao-captcha')
+  async linkhaitaoCaptcha() {
+    return ok(await this.commissionPayout.linkhaitaoCaptchaImage());
   }
 
   /**
    * 全平台依次同步打款缓存（更慢）。query.platform 用于返回当前选中平台概览。
    */
+  /**
+   * 保存该渠道账号的联盟后台登录，只给佣金打款使用。
+   */
+  @Put('commission-payout/login')
+  async saveCommissionPayoutLogin(
+    @CurrentUser() user: AuthUser,
+    @Body() body: SaveCommissionPayoutLoginDto,
+  ) {
+    const queryUserId = body.userId ? parseInt(body.userId, 10) : undefined;
+    return ok(
+      await this.commissionPayout.savePayoutLogin(
+        user,
+        body.channelAccountId,
+        body.username,
+        body.password,
+        queryUserId,
+      ),
+    );
+  }
+
   @Post('commission-payout/sync-all')
   async commissionPayoutSyncAll(
     @CurrentUser() user: AuthUser,

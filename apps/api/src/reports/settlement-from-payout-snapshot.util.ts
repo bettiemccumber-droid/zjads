@@ -24,12 +24,14 @@ export interface SettlementHalfTotals {
 export function isPayoutSnapshotReceivableStatus(status: string): boolean {
   const s = (status || '').trim().toLowerCase();
   if (!s || s === '—' || s === '-') return false;
+  const compact = s.replace(/[\s_-]+/g, '');
   return (
     s.includes('pending') ||
     s.includes('progress') ||
     s.includes('processing') ||
     s.includes('hold') ||
-    s === 'unpaid'
+    s === 'unpaid' ||
+    compact === 'tobepaid'
   );
 }
 

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma, UserRole } from '@prisma/client';
 import axios from 'axios';
 import { LB_API, LB_API2 } from '../collectors/linkbux-api.util';
@@ -7,9 +7,7 @@ import {
   collectLinkbuxOpenPaymentBatches,
   fetchLinkbuxAvailableToWithdraw,
   fetchLinkbuxOpenPaymentBatches,
-  fetchLinkbuxMerchantCommissions,
   fetchLinkbuxMerchantCommissionsByPaidDate,
-  fetchLinkbuxMerchantCommissionsByPaymentId,
   linkbuxValidationBeginDate,
   type LinkbuxMerchantCommissionRow,
 } from '../collectors/linkbux-payment-details.util';
@@ -32,27 +30,12 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
-import {
-  fetchPartnermaticPaymentSummary,
-  fetchPartnermaticPaymentSummaryByPaymentId,
-} from '../collectors/partnermatic-payments.util';
-import {
-  fetchPartnermaticPaymentDetailsByPaymentId,
-  fetchPartnermaticPaymentDetailsByValidationDate,
-  partnermaticUnpaidWithdrawalIds,
-  sumPartnermaticInTransitWithoutWithdrawalId,
-} from '../collectors/partnermatic-payment-details.util';
+import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
-import { fetchUltrainfluencePaymentDetailsByValidationDate } from '../collectors/ultrainfluence-payment-details.util';
 import { fetchFamestaPaymentSummary } from '../collectors/famesta-payments.util';
-import { fetchFamestaPaymentDetailsByValidationDate } from '../collectors/famesta-payment-details.util';
 import { fetchCollabglowPaymentSummary } from '../collectors/collabglow-payments.util';
-import { fetchCollabglowPaymentDetailsByValidationDate } from '../collectors/collabglow-payment-details.util';
 import { fetchBrandsparkhubPaymentSummary } from '../collectors/brandsparkhub-payments.util';
-import { fetchBrandsparkhubPaymentDetailsByValidationDate } from '../collectors/brandsparkhub-payment-details.util';
-import { fetchLinkhaitaoPaymentSummary, fetchLinkhaitaoPaymentSummaryByPaymentId, fetchLinkhaitaoWithdrawals, linkhaitaoOpenWithdrawalLine } from '../collectors/linkhaitao-payments.util';
-import { fetchLinkhaitaoPaymentDetailsByPaymentId, fetchLinkhaitaoPaymentDetailsByValidationDate } from '../collectors/linkhaitao-payment-details.util';
-import { collectNetworkV2OpenPaymentBatches } from '../collectors/network-v2-payment-details.util';
+import { fetchLinkhaitaoPaymentSummary } from '../collectors/linkhaitao-payments.util';
 import {
   classifyV2UnpaidBalance,
   isNetworkV2SummaryActualStatus,
@@ -63,6 +46,32 @@ import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/owne
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { monthToDateRange, roundMoney } from './settlement-monthly.util';
+import {
+  fetchPartnermaticPortalCards,
+  fetchPartnermaticPortalHistory,
+  isPartnermaticPortalOpen,
+  signInPartnermaticPortal,
+} from './payout-portal/partnermatic-portal';
+import {
+  fetchLinkhaitaoCaptchaImage,
+  fetchLinkhaitaoPortalCards,
+  fetchLinkhaitaoPortalHistory,
+  isLinkhaitaoPortalOpen,
+  signInLinkhaitaoPortal,
+} from './payout-portal/linkhaitao-portal';
+import {
+  fetchLinkbuxPortalSummary,
+  isLinkbuxPortalOpen,
+  signInLinkbuxPortal,
+} from './payout-portal/linkbux-portal';
+import {
+  fetchNetworkV2PortalCards,
+  fetchNetworkV2PortalHistory,
+  isNetworkV2PortalOpen,
+  NETWORK_V2_PORTALS,
+  signInNetworkV2Portal,
+  type NetworkV2PortalCode,
+} from './payout-portal/network-v2-portal';
 
 export type CommissionPayoutPlatform =
   | 'linkbux'
@@ -112,15 +121,6 @@ const SUPPORTED_PAYOUT_PLATFORMS = new Set<string>(COMMISSION_PAYOUT_PLATFORM_OR
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
 export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
 
-/**
- * 付款日列表不返回这两笔 To be Paid。同步时只按单号补查。
- * 接口一旦返回已付，就不会再算进在途。
- */
-const OPEN_WITHDRAWAL_IDS: Record<'partnermatic' | 'linkhaitao', string[]> = {
-  partnermatic: ['8267853'],
-  linkhaitao: ['8267553'],
-};
-
 export interface CommissionPayoutPaymentLine {
   paymentId: string;
   paidDate: string | null;
@@ -152,6 +152,10 @@ export interface CommissionPayoutAccountBlock {
   };
   error?: string;
   note?: string;
+  /** 是否已保存联盟后台登录。密码不下发。 */
+  payoutLoginSaved?: boolean;
+  /** 已保存的登录名 */
+  payoutLoginUsername?: string;
 }
 
 export interface CommissionPayoutOverview {
@@ -305,6 +309,7 @@ export class CommissionPayoutService {
 
     const viewBlocks =
       code === 'rewardoo' ? this.mergeRewardooDuplicateWallets(blocks) : blocks;
+    await this.attachPayoutLogins(viewBlocks);
 
     return this.composeOverview(
       code,
@@ -391,6 +396,7 @@ export class CommissionPayoutService {
     platform: string,
     month: string | undefined,
     queryUserId?: number,
+    captchaCode?: string,
   ): Promise<CommissionPayoutOverview> {
     const { code, filterMonth, startDate, endDate, accounts } = await this.resolveScope(
       user,
@@ -457,8 +463,9 @@ export class CommissionPayoutService {
         }
       }
     } else if (V2_SUMMARY_PLATFORMS.has(code)) {
+      const captcha = { code: (captchaCode ?? '').trim() };
       for (const account of accounts) {
-        const block = await this.buildNetworkV2SummaryAccountLatest(code, account);
+        const block = await this.buildNetworkV2SummaryAccountLatest(code, account, captcha);
         const payments = filterMonth
           ? block.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
           : block.payments;
@@ -492,6 +499,7 @@ export class CommissionPayoutService {
 
     const viewBlocks =
       code === 'rewardoo' ? this.mergeRewardooDuplicateWallets(blocks) : blocks;
+    await this.attachPayoutLogins(viewBlocks);
 
     return this.composeOverview(
       code,
@@ -687,7 +695,7 @@ export class CommissionPayoutService {
 
   /**
    * V2 系（PM/UI/LH/FS/CG/BSH）Payment Summary → 打款列表。
-   * 在途：列表里未付的提现，以及明细里已有纯数字提现单号、还没有 paid_date 的批次。
+   * 在途：付款列表里状态还不是已付的提现。没有付款日的行，这个接口不会返回。
    * 没发起提现、没有提现单号的已核准余额记可提现。
    */
   private async buildNetworkV2SummaryAccountLatest(
@@ -699,13 +707,26 @@ export class CommissionPayoutService {
       credentialsEnc: string;
       ownerUserId: number;
     },
+    captcha?: { code: string },
   ): Promise<CommissionPayoutAccountBlock> {
+    if (code === 'partnermatic') {
+      const fromLogin = await this.readSavedPartnermaticPortal(account);
+      if (fromLogin) return fromLogin;
+    }
+    if (code in NETWORK_V2_PORTALS) {
+      const fromLogin = await this.readSavedNetworkV2Portal(code as NetworkV2PortalCode, account);
+      if (fromLogin) return fromLogin;
+    }
+    if (code === 'linkhaitao' && captcha?.code) {
+      const fromCaptcha = await this.readLinkhaitaoPortalWithCaptcha(account, captcha);
+      if (fromCaptcha) return fromCaptcha;
+    }
     const today = new Date().toISOString().slice(0, 10);
     try {
       const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
       const token = cred.apiToken?.trim();
       if (!token) {
-        return {
+        const emptyToken: CommissionPayoutAccountBlock = {
           channelAccountId: account.id,
           displayName: account.displayName,
           affiliateAlias: account.affiliateAlias,
@@ -717,103 +738,22 @@ export class CommissionPayoutService {
           orderSide: emptyOrderSide(),
           error: 'Token 为空',
         };
+        if (code === 'linkhaitao') return this.keepLinkhaitaoPreviousOpen(account, emptyToken);
+        return emptyToken;
       }
 
       const rangeBegin = shiftDays(today, -400);
       const rows = await this.fetchV2PaymentSummary(code, token, rangeBegin, today);
       const split = splitNetworkV2SummaryForPayout(rows);
       const payments = [...split.payments];
-      let paymentInProgressUsd = split.paymentInProgressUsd;
-      const paidIds = payments
-        .filter((line) => isNetworkV2SummaryActualStatus(line.status))
-        .map((line) => line.paymentId);
-      let detailRows: Parameters<typeof partnermaticUnpaidWithdrawalIds>[0] = [];
-      /**
-       * Summary 按付款日过滤时会丢掉还没有 paid_date 的提现。
-       * 明细里已经写上提现单号、却还没打款的，补进在途。
-       */
-      try {
-        detailRows = await this.fetchV2ValidationDetails(code, token, rangeBegin, today);
-        const openBatches = collectNetworkV2OpenPaymentBatches(detailRows, paidIds, today);
-        const seen = new Set(payments.map((line) => line.paymentId).filter(Boolean));
-        for (const batch of openBatches) {
-          if (seen.has(batch.paymentId)) continue;
-          seen.add(batch.paymentId);
-          paymentInProgressUsd += batch.amountUsd;
-          payments.push({
-            paymentId: batch.paymentId,
-            paidDate: null,
-            requestDate: batch.requestDate || today,
-            amountUsd: batch.amountUsd,
-            status: 'In Progress',
-            type: '—',
-          });
-        }
-        if (code === 'partnermatic') {
-          const noWithdrawalId = sumPartnermaticInTransitWithoutWithdrawalId(detailRows);
-          if (noWithdrawalId > 0) {
-            paymentInProgressUsd += noWithdrawalId;
-            payments.push({
-              paymentId: '',
-              paidDate: null,
-              requestDate: today,
-              amountUsd: noWithdrawalId,
-              status: 'In Progress',
-              type: 'No payment id',
-            });
-          }
-          paymentInProgressUsd = await this.refreshOpenWithdrawalsByPaymentId({
-            token,
-            channelAccountId: account.id,
-            platformCode: 'partnermatic',
-            detailRows,
-            paidIds,
-            today,
-            payments,
-            extraOpenIds: OPEN_WITHDRAWAL_IDS.partnermatic,
-            fetchSummaryByPaymentId: fetchPartnermaticPaymentSummaryByPaymentId,
-            fetchDetailsByPaymentId: fetchPartnermaticPaymentDetailsByPaymentId,
-          });
-        }
-        paymentInProgressUsd = roundMoney(paymentInProgressUsd);
-      } catch {
-        /* 明细失败时保留 Summary 里已经拿到的在途 */
-      }
-      if (code === 'linkhaitao') {
-        const listedOpenIds: string[] = [];
-        try {
-          const withdrawals = await fetchLinkhaitaoWithdrawals(token, rangeBegin, today);
-          const have = new Set(payments.map((line) => line.paymentId).filter((id) => id.length > 0));
-          for (const row of withdrawals) {
-            const open = linkhaitaoOpenWithdrawalLine(row);
-            if (!open || have.has(open.paymentId)) continue;
-            have.add(open.paymentId);
-            listedOpenIds.push(open.paymentId);
-            payments.push(open);
-          }
-        } catch {
-          /* 提现清单失败时，仍按已经知道的单号补查 */
-        }
-        paymentInProgressUsd = await this.refreshOpenWithdrawalsByPaymentId({
-          token,
-          channelAccountId: account.id,
-          platformCode: 'linkhaitao',
-          detailRows,
-          paidIds,
-          today,
-          payments,
-          extraOpenIds: [...OPEN_WITHDRAWAL_IDS.linkhaitao, ...listedOpenIds],
-          fetchSummaryByPaymentId: fetchLinkhaitaoPaymentSummaryByPaymentId,
-          fetchDetailsByPaymentId: fetchLinkhaitaoPaymentDetailsByPaymentId,
-        });
-      }
+      const paymentInProgressUsd = split.paymentInProgressUsd;
       const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,
         split.paidTotalUsd,
       );
       const classified = classifyV2UnpaidBalance(paymentInProgressUsd, unpaidApproved);
 
-      return {
+      const tokenBlock: CommissionPayoutAccountBlock = {
         channelAccountId: account.id,
         displayName: account.displayName,
         affiliateAlias: account.affiliateAlias,
@@ -824,8 +764,10 @@ export class CommissionPayoutService {
         payments,
         orderSide: emptyOrderSide(),
       };
+      if (code === 'linkhaitao') return this.keepLinkhaitaoPreviousOpen(account, tokenBlock);
+      return tokenBlock;
     } catch (err) {
-      return {
+      const failed: CommissionPayoutAccountBlock = {
         channelAccountId: account.id,
         displayName: account.displayName,
         affiliateAlias: account.affiliateAlias,
@@ -837,6 +779,294 @@ export class CommissionPayoutService {
         orderSide: emptyOrderSide(),
         error: err instanceof Error ? err.message : String(err),
       };
+      if (code === 'linkhaitao') return this.keepLinkhaitaoPreviousOpen(account, failed);
+      return failed;
+    }
+  }
+
+  /**
+   * 已保存登录且这次带了验证码时，登录并读提现记录。
+   * 没有保存登录则返回 null，验证码留给下一个账号。
+   * 验证码用过一次就清空。登录失败保留上次结果。
+   */
+  private async readLinkhaitaoPortalWithCaptcha(
+    account: { id: number; displayName: string; affiliateAlias: string },
+    captcha: { code: string },
+  ): Promise<CommissionPayoutAccountBlock | null> {
+    const login = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId: account.id },
+    });
+    if (!login) return null;
+    const code = captcha.code.trim();
+    captcha.code = '';
+    try {
+      const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
+      const token = await signInLinkhaitaoPortal(login.username, password, code);
+      const cards = await fetchLinkhaitaoPortalCards(token);
+      const history = await fetchLinkhaitaoPortalHistory(token);
+      const payments: CommissionPayoutPaymentLine[] = history.map((line) => ({
+        paymentId: line.paymentId,
+        paidDate: line.paidDate,
+        requestDate: line.requestDate,
+        amountUsd: line.amountUsd,
+        status: line.status,
+        type: line.type,
+      }));
+      const openSum = roundMoney(
+        history.filter(isLinkhaitaoPortalOpen).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      const paidSum = roundMoney(
+        history.filter((line) => line.paidDate).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: cards.availableToWithdrawUsd,
+        paymentInProgressUsd: cards.paymentInProgressUsd ?? openSum,
+        paidInMonthUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        paidInWindowUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const previous = await this.previousPayoutBlock(account, 'linkhaitao');
+      if (!previous) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: message,
+        };
+      }
+      return { ...previous, error: message };
+    }
+  }
+
+  /**
+   * 这次没有验证码时，已支付仍用 token 结果，在途保留上次读到的未付提现。
+   * 没保存登录的账号不改。
+   */
+  private async keepLinkhaitaoPreviousOpen(
+    account: { id: number; displayName: string; affiliateAlias: string },
+    tokenBlock: CommissionPayoutAccountBlock,
+  ): Promise<CommissionPayoutAccountBlock> {
+    const login = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId: account.id },
+      select: { channelAccountId: true },
+    });
+    if (!login) return tokenBlock;
+    const previous = await this.previousPayoutBlock(account, 'linkhaitao');
+    if (!previous) return tokenBlock;
+    const paidIds = new Set(
+      tokenBlock.payments
+        .filter((line) => line.paidDate || isNetworkV2SummaryActualStatus(line.status))
+        .map((line) => line.paymentId)
+        .filter(Boolean),
+    );
+    const openLines = previous.payments.filter(
+      (line) =>
+        line.paymentId &&
+        !paidIds.has(line.paymentId) &&
+        !line.paidDate &&
+        !isNetworkV2SummaryActualStatus(line.status),
+    );
+    const openSum = roundMoney(openLines.reduce((sum, line) => sum + line.amountUsd, 0));
+    return {
+      ...tokenBlock,
+      availableToWithdrawUsd: previous.availableToWithdrawUsd ?? tokenBlock.availableToWithdrawUsd,
+      paymentInProgressUsd: openLines.length ? openSum : previous.paymentInProgressUsd,
+      payments: [...tokenBlock.payments, ...openLines],
+      error: tokenBlock.error,
+    };
+  }
+
+  /**
+   * 读上次写入的打款缓存，还原成账号块。没有缓存时返回 null。
+   */
+  private async previousPayoutBlock(
+    account: { id: number; displayName: string; affiliateAlias: string },
+    platformCode: CommissionPayoutPlatform,
+  ): Promise<CommissionPayoutAccountBlock | null> {
+    const previous = await this.prisma.commissionPayoutSnapshot.findFirst({
+      where: {
+        channelAccountId: account.id,
+        platformCode,
+        month: COMMISSION_PAYOUT_LATEST_KEY,
+      },
+    });
+    if (!previous) return null;
+    return {
+      channelAccountId: account.id,
+      displayName: account.displayName,
+      affiliateAlias: account.affiliateAlias,
+      availableToWithdrawUsd:
+        previous.availableToWithdrawUsd == null ? null : Number(previous.availableToWithdrawUsd),
+      paymentInProgressUsd: Number(previous.paymentInProgressUsd),
+      paidInMonthUsd: Number(previous.paidInMonthUsd),
+      paidInWindowUsd: Number(previous.paidInWindowUsd),
+      payments: parsePaymentsJson(previous.paymentsJson),
+      orderSide: emptyOrderSide(),
+    };
+  }
+
+  /**
+   * 已保存联盟后台登录时，读 Payment History 整页。
+   * 没有保存登录则返回 null，继续走原来的 token 同步。
+   * 登录失败时保留上次打款结果。
+   */
+  private async readSavedPartnermaticPortal(account: {
+    id: number;
+    displayName: string;
+    affiliateAlias: string;
+  }): Promise<CommissionPayoutAccountBlock | null> {
+    const login = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId: account.id },
+    });
+    if (!login) return null;
+    try {
+      const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
+      const token = await signInPartnermaticPortal(login.username, password);
+      const cards = await fetchPartnermaticPortalCards(token);
+      const history = await fetchPartnermaticPortalHistory(token);
+      const payments: CommissionPayoutPaymentLine[] = history.map((line) => ({
+        paymentId: line.paymentId,
+        paidDate: line.paidDate,
+        requestDate: line.requestDate,
+        amountUsd: line.amountUsd,
+        status: line.status,
+        type: line.type,
+      }));
+      const openSum = roundMoney(
+        history.filter(isPartnermaticPortalOpen).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      const paidSum = roundMoney(
+        history.filter((line) => line.paidDate).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: cards.availableToWithdrawUsd,
+        paymentInProgressUsd: cards.paymentInProgressUsd ?? openSum,
+        paidInMonthUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        paidInWindowUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const previous = await this.prisma.commissionPayoutSnapshot.findFirst({
+        where: {
+          channelAccountId: account.id,
+          platformCode: 'partnermatic',
+          month: COMMISSION_PAYOUT_LATEST_KEY,
+        },
+      });
+      if (!previous) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: message,
+        };
+      }
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd:
+          previous.availableToWithdrawUsd == null ? null : Number(previous.availableToWithdrawUsd),
+        paymentInProgressUsd: Number(previous.paymentInProgressUsd),
+        paidInMonthUsd: Number(previous.paidInMonthUsd),
+        paidInWindowUsd: Number(previous.paidInWindowUsd),
+        payments: parsePaymentsJson(previous.paymentsJson),
+        orderSide: emptyOrderSide(),
+        error: message,
+      };
+    }
+  }
+
+  /**
+   * UltraInfluence、Famesta、CollabGlow、Brandsparkhub。
+   * 已保存联盟后台登录时，按 PartnerMatic 同一套 Payment History 读。
+   * 可提现用页面 Available。没有未付提现时在途是 0，不把可提现挪进去。
+   * 没有保存登录则返回 null，继续走原来的 token 同步。登录失败保留上次结果。
+   */
+  private async readSavedNetworkV2Portal(
+    code: NetworkV2PortalCode,
+    account: {
+      id: number;
+      displayName: string;
+      affiliateAlias: string;
+    },
+  ): Promise<CommissionPayoutAccountBlock | null> {
+    const login = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId: account.id },
+    });
+    if (!login) return null;
+    const site = NETWORK_V2_PORTALS[code];
+    try {
+      const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
+      const token = await signInNetworkV2Portal(code, login.username, password);
+      const cards = await fetchNetworkV2PortalCards(code, token);
+      const history = await fetchNetworkV2PortalHistory(code, token);
+      const payments: CommissionPayoutPaymentLine[] = history.map((line) => ({
+        paymentId: line.paymentId,
+        paidDate: line.paidDate,
+        requestDate: line.requestDate,
+        amountUsd: line.amountUsd,
+        status: line.status,
+        type: line.type,
+      }));
+      const openSum = roundMoney(
+        history.filter(isNetworkV2PortalOpen).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      const paidSum = roundMoney(
+        history.filter((line) => line.paidDate).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: cards.availableToWithdrawUsd,
+        paymentInProgressUsd: cards.paymentInProgressUsd ?? openSum,
+        paidInMonthUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        paidInWindowUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const previous = await this.previousPayoutBlock(account, code);
+      if (!previous) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: `${site.label}：${message}`,
+        };
+      }
+      return { ...previous, error: `${site.label}：${message}` };
     }
   }
 
@@ -855,105 +1085,6 @@ export class CommissionPayoutService {
     const paid = Number.isFinite(paidTotalUsd) ? paidTotalUsd : 0;
     if (!Number.isFinite(approved)) return 0;
     return roundMoney(Math.max(0, approved - paid));
-  }
-
-  /**
-   * 在途补查只传 paymentId，不传付款日。
-   * 单号来自未付明细、上次缓存，以及 LinkHaitao 提现清单里还没到账的行。
-   */
-  private async refreshOpenWithdrawalsByPaymentId(input: {
-    token: string;
-    channelAccountId: number;
-    platformCode: 'partnermatic' | 'linkhaitao';
-    detailRows: Parameters<typeof partnermaticUnpaidWithdrawalIds>[0];
-    paidIds: string[];
-    today: string;
-    payments: CommissionPayoutPaymentLine[];
-    extraOpenIds: string[];
-    fetchSummaryByPaymentId: (token: string, paymentId: string) => Promise<NetworkV2PaymentSummaryRow[]>;
-    fetchDetailsByPaymentId: (
-      token: string,
-      paymentId: string,
-    ) => Promise<Parameters<typeof partnermaticUnpaidWithdrawalIds>[0]>;
-  }): Promise<number> {
-    const prior = await this.prisma.commissionPayoutSnapshot.findFirst({
-      where: {
-        channelAccountId: input.channelAccountId,
-        platformCode: input.platformCode,
-        month: COMMISSION_PAYOUT_LATEST_KEY,
-      },
-    });
-    const knownOpenIds = [
-      ...parsePaymentsJson(prior?.paymentsJson)
-        .filter((line) => !isNetworkV2SummaryActualStatus(line.status))
-        .map((line) => line.paymentId),
-      ...input.extraOpenIds,
-    ];
-    const ids = partnermaticUnpaidWithdrawalIds(input.detailRows, input.paidIds, knownOpenIds).slice(0, 20);
-    for (const id of ids) {
-      try {
-        const byIdRows = await input.fetchSummaryByPaymentId(input.token, id);
-        const byId = splitNetworkV2SummaryForPayout(byIdRows);
-        if (byId.payments.length) {
-          const replaceIds = new Set(
-            byId.payments.map((line) => line.paymentId).filter((paymentId) => paymentId.length > 0),
-          );
-          for (let i = input.payments.length - 1; i >= 0; i -= 1) {
-            if (replaceIds.has(input.payments[i].paymentId)) input.payments.splice(i, 1);
-          }
-          input.payments.push(...byId.payments);
-          continue;
-        }
-        const detailById = await input.fetchDetailsByPaymentId(input.token, id);
-        const open = collectNetworkV2OpenPaymentBatches(detailById, input.paidIds, input.today);
-        const batch = open.find((line) => line.paymentId === id);
-        if (!batch) continue;
-        for (let i = input.payments.length - 1; i >= 0; i -= 1) {
-          if (input.payments[i].paymentId === id) input.payments.splice(i, 1);
-        }
-        input.payments.push({
-          paymentId: id,
-          paidDate: null,
-          requestDate: batch.requestDate || input.today,
-          amountUsd: batch.amountUsd,
-          status: 'To be Paid',
-          type: '—',
-        });
-      } catch {
-        /* 按单号查询失败时，保留已经得到的行 */
-      }
-    }
-    return roundMoney(
-      input.payments
-        .filter((line) => !isNetworkV2SummaryActualStatus(line.status))
-        .reduce((sum, line) => sum + line.amountUsd, 0),
-    );
-  }
-
-  /**
-   * 按批准日拉 Payment Detail。必须同时带付款日，否则接口 30220。
-   */
-  private fetchV2ValidationDetails(
-    code: CommissionPayoutPlatform,
-    token: string,
-    begin: string,
-    end: string,
-  ) {
-    switch (code) {
-      case 'linkhaitao':
-        return fetchLinkhaitaoPaymentDetailsByValidationDate(token, begin, end);
-      case 'ultrainfluence':
-        return fetchUltrainfluencePaymentDetailsByValidationDate(token, begin, end);
-      case 'famesta':
-        return fetchFamestaPaymentDetailsByValidationDate(token, begin, end);
-      case 'collabglow':
-        return fetchCollabglowPaymentDetailsByValidationDate(token, begin, end);
-      case 'brandsparkhub':
-        return fetchBrandsparkhubPaymentDetailsByValidationDate(token, begin, end);
-      case 'partnermatic':
-      default:
-        return fetchPartnermaticPaymentDetailsByValidationDate(token, begin, end);
-    }
   }
 
   private fetchV2PaymentSummary(
@@ -1178,7 +1309,72 @@ export class CommissionPayoutService {
   }
 
   /**
+   * 已保存联盟后台登录时，读 Payment Summary 整页。
+   * 没有保存登录则返回 null，继续走原来的 token 同步。
+   * In Progress 记在途，不把 DATE 当成付款日。登录失败时保留上次打款结果。
+   */
+  private async readSavedLinkbuxPortal(account: {
+    id: number;
+    displayName: string;
+    affiliateAlias: string;
+  }): Promise<CommissionPayoutAccountBlock | null> {
+    const login = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId: account.id },
+    });
+    if (!login) return null;
+    try {
+      const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
+      const token = await signInLinkbuxPortal(login.username, password);
+      const summary = await fetchLinkbuxPortalSummary(token);
+      const payments: CommissionPayoutPaymentLine[] = summary.lines.map((line) => ({
+        paymentId: line.paymentId,
+        paidDate: line.paidDate,
+        requestDate: line.requestDate,
+        amountUsd: line.amountUsd,
+        status: line.status,
+        type: line.type,
+      }));
+      const openSum = roundMoney(
+        summary.lines.filter(isLinkbuxPortalOpen).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      const paidSum = roundMoney(
+        summary.lines.filter((line) => line.paidDate).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      return {
+        channelAccountId: account.id,
+        displayName: account.displayName,
+        affiliateAlias: account.affiliateAlias,
+        availableToWithdrawUsd: summary.cards.availableToWithdrawUsd,
+        paymentInProgressUsd: summary.cards.paymentInProgressUsd ?? openSum,
+        paidInMonthUsd: summary.cards.totalCommissionPaidUsd ?? paidSum,
+        paidInWindowUsd: summary.cards.totalCommissionPaidUsd ?? paidSum,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const previous = await this.previousPayoutBlock(account, 'linkbux');
+      if (!previous) {
+        return {
+          channelAccountId: account.id,
+          displayName: account.displayName,
+          affiliateAlias: account.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error: message,
+        };
+      }
+      return { ...previous, error: message };
+    }
+  }
+
+  /**
    * 拉取近期多月 Paid Date 打款，合成与 LB Payment Summary 类似的全量列表。
+   * 保存了联盟后台登录的账号改走页面状态，不走这里的 token。
    */
   private async buildLinkbuxAccountLatest(account: {
     id: number;
@@ -1187,6 +1383,8 @@ export class CommissionPayoutService {
     credentialsEnc: string;
     ownerUserId: number;
   }): Promise<CommissionPayoutAccountBlock> {
+    const fromLogin = await this.readSavedLinkbuxPortal(account);
+    if (fromLogin) return fromLogin;
     const today = new Date().toISOString().slice(0, 10);
 
     try {
@@ -1228,26 +1426,13 @@ export class CommissionPayoutService {
         } catch (err) {
           detailError = err instanceof Error ? err.message : String(err);
         }
-        /**
-         * 按 paid_date 拉不到 In Progress。同一校验窗口再拉一遍，留下已有 payment_id、还没 paid_date 的行。
-         */
-        try {
-          const validationRows = await fetchLinkbuxMerchantCommissions(
-            token,
-            validationBegin,
-            validationEnd,
-          );
-          detailRows.push(...validationRows);
-        } catch (err) {
-          detailError = err instanceof Error ? err.message : String(err);
-        }
       }
       detailRows = dedupeLinkbuxMerchantCommissionRows(detailRows);
 
       /** 不按月过滤，保留全部有 paid_date 的打款 */
       const fromDetails = this.paymentsFromMerchantCommissions(detailRows, null);
       let paymentInProgressUsd = fromDetails.paymentInProgressUsd;
-      let payments = await this.refinePaidPaymentsByPaymentId(token, fromDetails.payments);
+      let payments = fromDetails.payments;
 
       try {
         const windowBegin = shiftDays(today, -400);
@@ -1276,7 +1461,8 @@ export class CommissionPayoutService {
       }
 
       /**
-       * 已付查询不含 In Progress。明细里有 payment_id、没有 paid_date 的，才是已发起的提现。
+       * 没有 paid_date、但已经有 payment_id 的，也是已发起的提现。
+       * 本期付款日上的 paid_date 已在上面标成 In Progress，这里按单号避开，不重复加。
        */
       const openBatches = [...collectLinkbuxOpenPaymentBatches(detailRows, today)];
       try {
@@ -1305,6 +1491,13 @@ export class CommissionPayoutService {
       }
       openSum = roundMoney(openSum);
       if (openSum > paymentInProgressUsd) paymentInProgressUsd = openSum;
+      if (cards.paymentInProgressUsd == null || cards.paymentInProgressUsd <= 0) {
+        paymentInProgressUsd = roundMoney(
+          payments
+            .filter((p) => linkbuxIsPendingPaymentStatus(p.status))
+            .reduce((s, p) => s + p.amountUsd, 0),
+        );
+      }
 
       const paidTotal = roundMoney(
         payments
@@ -1419,6 +1612,7 @@ export class CommissionPayoutService {
     payments: CommissionPayoutPaymentLine[];
   } {
     const paidBuckets = new Map<string, CommissionPayoutPaymentLine>();
+    const progressBuckets = new Map<string, CommissionPayoutPaymentLine>();
     let paymentInProgressUsd = 0;
 
     for (const row of rows) {
@@ -1430,7 +1624,6 @@ export class CommissionPayoutService {
         row.payment_id != null && String(row.payment_id).trim() && String(row.payment_id) !== '0'
           ? String(row.payment_id).trim()
           : '';
-
       if (paidDate) {
         if (monthPrefix && !paidDate.startsWith(`${monthPrefix}-`)) continue;
         const key = paymentId || `no-pid|${paidDate}`;
@@ -1451,63 +1644,36 @@ export class CommissionPayoutService {
         continue;
       }
 
-      // 有 payment_id、无 paid_date → 在途
-      if (paymentId) {
-        paymentInProgressUsd += amount;
+      if (!paymentId) continue;
+      paymentInProgressUsd += amount;
+      const prev = progressBuckets.get(paymentId);
+      if (prev) {
+        prev.amountUsd = roundMoney(prev.amountUsd + amount);
+        if (!prev.requestDate && settlementDate) prev.requestDate = settlementDate;
+        if (paidDate && (!prev.paidDate || paidDate > prev.paidDate)) prev.paidDate = paidDate;
+      } else {
+        progressBuckets.set(paymentId, {
+          paymentId,
+          paidDate,
+          requestDate: settlementDate,
+          amountUsd: roundMoney(amount),
+          status: 'In Progress',
+          type: String(row.settlement_type ?? '').trim() || '—',
+        });
       }
     }
 
-    const payments = [...paidBuckets.values()];
-    const paidInMonthUsd = roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0));
+    const payments = [...paidBuckets.values(), ...progressBuckets.values()];
+    const paidInMonthUsd = roundMoney(
+      paidBuckets.size
+        ? [...paidBuckets.values()].reduce((s, p) => s + p.amountUsd, 0)
+        : 0,
+    );
     return {
       paidInMonthUsd,
       paymentInProgressUsd: roundMoney(paymentInProgressUsd),
       payments,
     };
-  }
-
-  /**
-   * 用 payment_id 整笔明细重算金额，对齐后台 Payment Summary 单笔。
-   */
-  private async refinePaidPaymentsByPaymentId(
-    token: string,
-    payments: CommissionPayoutPaymentLine[],
-  ): Promise<CommissionPayoutPaymentLine[]> {
-    const out: CommissionPayoutPaymentLine[] = [];
-    for (const line of payments) {
-      if (!line.paymentId) {
-        out.push(line);
-        continue;
-      }
-      try {
-        const batch = dedupeLinkbuxMerchantCommissionRows(
-          await fetchLinkbuxMerchantCommissionsByPaymentId(token, line.paymentId),
-        );
-        const sum = roundMoney(
-          batch.reduce((s, row) => s + parseLbMoney(row.sale_comm), 0),
-        );
-        let paidDate = line.paidDate;
-        let requestDate = line.requestDate;
-        for (const row of batch) {
-          const p = parseLbYmd(row.paid_date);
-          const s = parseLbYmd(row.settlement_date);
-          if (p && (!paidDate || p > paidDate)) paidDate = p;
-          if (s && !requestDate) requestDate = s;
-        }
-        // 窗口加总可能偏大；以 payment_id 整笔为准。不写进页面提示。
-        out.push({
-          ...line,
-          amountUsd: sum > 0 ? sum : line.amountUsd,
-          paidDate: paidDate ?? line.paidDate,
-          requestDate: requestDate ?? line.requestDate,
-          status: 'Paid',
-        });
-      } catch {
-        // 整笔重拉失败则沿用窗口加总，不打断列表
-        out.push(line);
-      }
-    }
-    return out;
   }
 
   /**
@@ -1573,6 +1739,67 @@ export class CommissionPayoutService {
       }
     }
     return empty;
+  }
+
+  /**
+   * 取 LinkHaitao 这一次的登录验证码图片。
+   */
+  async linkhaitaoCaptchaImage(): Promise<{ image: string }> {
+    return { image: await fetchLinkhaitaoCaptchaImage() };
+  }
+
+  /**
+   * 保存佣金打款用的联盟后台登录。密码加密后单独存放，不写进渠道 API token。
+   * 密码留空且已有记录时，只更新登录名。
+   */
+  async savePayoutLogin(
+    user: AuthUser,
+    channelAccountId: number,
+    username: string,
+    password: string | undefined,
+    queryUserId?: number,
+  ): Promise<{ channelAccountId: number; payoutLoginSaved: boolean; payoutLoginUsername: string }> {
+    const name = username.trim();
+    if (!name) throw new BadRequestException('请填写登录名');
+    if (name.length > 255) throw new BadRequestException('登录名过长');
+    const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
+    const account = await this.prisma.channelAccount.findFirst({
+      where: { id: channelAccountId, ownerUserId: { in: ownerIds } },
+      select: { id: true },
+    });
+    if (!account) throw new ForbiddenException('无权保存该账号的登录');
+    const existing = await this.prisma.commissionPayoutLogin.findUnique({
+      where: { channelAccountId },
+    });
+    const nextPassword = (password ?? '').trim();
+    if (!nextPassword && !existing) throw new BadRequestException('请填写密码');
+    const passwordEnc = nextPassword
+      ? this.crypto.encrypt({ password: nextPassword })
+      : existing!.passwordEnc;
+    await this.prisma.commissionPayoutLogin.upsert({
+      where: { channelAccountId },
+      create: { channelAccountId, username: name, passwordEnc },
+      update: { username: name, passwordEnc },
+    });
+    return { channelAccountId, payoutLoginSaved: true, payoutLoginUsername: name };
+  }
+
+  /**
+   * 给打款卡片附上是否已存登录。不读取、不返回密码。
+   */
+  private async attachPayoutLogins(blocks: CommissionPayoutAccountBlock[]): Promise<void> {
+    const ids = blocks.map((block) => block.channelAccountId);
+    if (!ids.length) return;
+    const rows = await this.prisma.commissionPayoutLogin.findMany({
+      where: { channelAccountId: { in: ids } },
+      select: { channelAccountId: true, username: true },
+    });
+    const byId = new Map(rows.map((row) => [row.channelAccountId, row.username]));
+    for (const block of blocks) {
+      const name = byId.get(block.channelAccountId);
+      block.payoutLoginSaved = Boolean(name);
+      block.payoutLoginUsername = name ?? '';
+    }
   }
 
   private async resolveOwnerUserIds(user: AuthUser, queryUserId?: number): Promise<number[]> {

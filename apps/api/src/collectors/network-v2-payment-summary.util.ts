@@ -128,15 +128,8 @@ async function fetchSummaryPage(
   return all;
 }
 
-function dedupeSummaryKey(row: NetworkV2PaymentSummaryRow): string {
-  if (row.payment_id != null && String(row.payment_id).trim()) {
-    return String(row.payment_id);
-  }
-  return `${parseNetworkV2SummaryRequestDate(row) ?? ''}|${parseNetworkV2SummaryPaidDate(row) ?? ''}|${parseMoney(row.amount)}`;
-}
-
 /**
- * 拉取 Payment Summary（合并付款日 + 申请日区间，避免漏掉 Payment in Progress）
+ * 按付款日拉 Payment Summary。没有付款日的提现不会出现在结果里。
  */
 export async function fetchNetworkV2PaymentSummaryForRange(
   config: NetworkV2PaymentSummaryConfig,
@@ -144,43 +137,10 @@ export async function fetchNetworkV2PaymentSummaryForRange(
   rangeBegin: string,
   rangeEnd: string,
 ): Promise<NetworkV2PaymentSummaryRow[]> {
-  const variants: Record<string, string>[] = [
-    { paidDateBegin: rangeBegin, paidDateEnd: rangeEnd },
-    /**
-     * 只传申请日会 30220（必须带付款日）。
-     * 付款日放宽后仍带申请日，已发起、还没 paid_date 的提现才不会被付款日滤掉。
-     */
-    {
-      paidDateBegin: '2000-01-01',
-      paidDateEnd: '2099-12-31',
-      requestDateBegin: rangeBegin,
-      requestDateEnd: rangeEnd,
-    },
-    { paidDateBegin: '2000-01-01', paidDateEnd: rangeEnd },
-  ];
-
-  const merged = new Map<string, NetworkV2PaymentSummaryRow>();
-  let lastError: Error | null = null;
-  let hadSuccess = false;
-
-  for (const body of variants) {
-    try {
-      const rows = await fetchSummaryPage(config, token, body);
-      hadSuccess = true;
-      for (const row of rows) {
-        merged.set(dedupeSummaryKey(row), row);
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-    }
-  }
-
-  /** 任一变体成功（含 0 行）即不抛；仅全部失败才抛最后一次错误 */
-  if (!hadSuccess && lastError) {
-    throw lastError;
-  }
-
-  return [...merged.values()];
+  return fetchSummaryPage(config, token, {
+    paidDateBegin: rangeBegin,
+    paidDateEnd: rangeEnd,
+  });
 }
 
 /**

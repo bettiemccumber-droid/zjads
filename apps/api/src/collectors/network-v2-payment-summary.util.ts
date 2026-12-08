@@ -184,6 +184,20 @@ export async function fetchNetworkV2PaymentSummaryForRange(
 }
 
 /**
+ * 按提现单号拉 Payment Summary。
+ * 没有付款日的 To be Paid 不能走付款日区间，只能传 paymentId。
+ */
+export async function fetchNetworkV2PaymentSummaryByPaymentId(
+  config: NetworkV2PaymentSummaryConfig,
+  token: string,
+  paymentId: string,
+): Promise<NetworkV2PaymentSummaryRow[]> {
+  const id = paymentId.trim();
+  if (!id) return [];
+  return fetchSummaryPage(config, token, { paymentId: id });
+}
+
+/**
  * 在途：Payment in Progress、Pending、On Hold、To be Paid。
  * LinkHaitao 卡片写 On Hold，列表状态是 Pending。
  * PartnerMatic 已生成提现单、尚未付款时，列表状态是 To be Paid。

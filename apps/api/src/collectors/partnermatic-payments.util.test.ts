@@ -7,7 +7,7 @@ import {
   classifyV2UnpaidBalance,
   splitNetworkV2SummaryForPayout,
 } from './network-v2-payment-summary.util';
-import { sumPartnermaticInTransitWithoutWithdrawalId } from './partnermatic-payment-details.util';
+import { sumPartnermaticInTransitWithoutWithdrawalId, partnermaticUnpaidWithdrawalIds } from './partnermatic-payment-details.util';
 import {
   splitPartnermaticSummaryForPayout,
   sumPartnermaticSettledUnpaidCommission,
@@ -110,6 +110,19 @@ function runTests() {
       { amount: 10, payment_id: null, paid_date: '2026-11-20', sign_id: 'already-paid' },
     ]),
     961.71,
+  );
+
+  assert.deepEqual(
+    partnermaticUnpaidWithdrawalIds(
+      [
+        { payment_id: 8267853, paid_date: null, amount: 8.54 },
+        { payment_id: 8249068, paid_date: '2026-11-20', amount: 955.7 },
+        { payment_id: '1aba1bfh20261120', paid_date: null, amount: 8.54 },
+      ],
+      ['8249068'],
+      ['8267853'],
+    ),
+    ['8267853'],
   );
 
   assert.equal(

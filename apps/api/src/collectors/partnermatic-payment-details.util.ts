@@ -34,6 +34,19 @@ export async function fetchPartnermaticPaymentDetailsByPaidDate(
 }
 
 /**
+ * 按提现单号拉明细。没有付款日的在途单用这个，不传付款日。
+ * @see https://app.partnermatic.com/tools/apis/payment_detail_api/4
+ */
+export async function fetchPartnermaticPaymentDetailsByPaymentId(
+  token: string,
+  paymentId: string,
+): Promise<PartnermaticPaymentDetailRow[]> {
+  const id = paymentId.trim();
+  if (!id) return [];
+  return fetchNetworkV2PaymentDetailAll(PM_CONFIG, token, { paymentId: id });
+}
+
+/**
  * 按校验批准日拉取明细（含未打款行，用于应收）
  */
 export async function fetchPartnermaticPaymentDetailsByValidationDate(
@@ -68,6 +81,33 @@ export async function fetchPartnermaticPaymentDetailsForSettlement(
 
 export const aggregatePartnermaticPaymentDetailsForSettlement =
   aggregateNetworkV2PaymentDetailsForSettlement;
+
+/**
+ * 需要改用 paymentId 再查的提现单号。
+ * 明细里没有付款日的纯数字单号，以及上次同步留下的未付单号。
+ * 已在付款日结果里标成已付的单号不再查。
+ */
+export function partnermaticUnpaidWithdrawalIds(
+  rows: PartnermaticPaymentDetailRow[],
+  paidPaymentIds: Iterable<string>,
+  knownOpenPaymentIds: Iterable<string> = [],
+): string[] {
+  const paid = new Set(
+    [...paidPaymentIds].map((id) => String(id).trim()).filter((id) => id.length > 0),
+  );
+  const ids = new Set<string>();
+  for (const id of knownOpenPaymentIds) {
+    const text = String(id).trim();
+    if (isNetworkV2WithdrawalPaymentId(text) && !paid.has(text)) ids.add(text);
+  }
+  for (const row of rows) {
+    if (isNetworkV2PaidRow(row)) continue;
+    const id = String(row.payment_id ?? '').trim();
+    if (!isNetworkV2WithdrawalPaymentId(id) || paid.has(id)) continue;
+    ids.add(id);
+  }
+  return [...ids];
+}
 
 /**
  * Payment Details 里没有正式提现单号的未付明细合计。

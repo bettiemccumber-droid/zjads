@@ -4,6 +4,7 @@ import {
 } from './network-v2-payment-details.util';
 import {
   aggregateNetworkV2PaymentSummaryForSettlement,
+  fetchNetworkV2PaymentSummaryByPaymentId,
   fetchNetworkV2PaymentSummaryForRange,
   splitNetworkV2SummaryForPayout,
   type NetworkV2PaymentSummaryRow,
@@ -30,6 +31,17 @@ export async function fetchPartnermaticPaymentSummary(
   rangeEnd: string,
 ): Promise<PartnermaticPaymentSummaryRow[]> {
   return fetchNetworkV2PaymentSummaryForRange(PM_SUMMARY_CONFIG, token, rangeBegin, rangeEnd);
+}
+
+/**
+ * 已有提现单号、还没有付款日时，按 paymentId 查这一笔。
+ * @see https://app.partnermatic.com/tools/apis/payment_summary_api/5
+ */
+export async function fetchPartnermaticPaymentSummaryByPaymentId(
+  token: string,
+  paymentId: string,
+): Promise<PartnermaticPaymentSummaryRow[]> {
+  return fetchNetworkV2PaymentSummaryByPaymentId(PM_SUMMARY_CONFIG, token, paymentId);
 }
 
 export const aggregatePartnermaticPaymentSummaryForSettlement =

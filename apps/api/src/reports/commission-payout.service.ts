@@ -32,9 +32,14 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
-import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
 import {
+  fetchPartnermaticPaymentSummary,
+  fetchPartnermaticPaymentSummaryByPaymentId,
+} from '../collectors/partnermatic-payments.util';
+import {
+  fetchPartnermaticPaymentDetailsByPaymentId,
   fetchPartnermaticPaymentDetailsByValidationDate,
+  partnermaticUnpaidWithdrawalIds,
   sumPartnermaticInTransitWithoutWithdrawalId,
 } from '../collectors/partnermatic-payment-details.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
@@ -747,6 +752,55 @@ export class CommissionPayoutService {
               type: 'No payment id',
             });
           }
+          const prior = await this.prisma.commissionPayoutSnapshot.findFirst({
+            where: {
+              channelAccountId: account.id,
+              platformCode: 'partnermatic',
+              month: COMMISSION_PAYOUT_LATEST_KEY,
+            },
+          });
+          const knownOpenIds = parsePaymentsJson(prior?.paymentsJson)
+            .filter((line) => !isNetworkV2SummaryActualStatus(line.status))
+            .map((line) => line.paymentId);
+          const ids = partnermaticUnpaidWithdrawalIds(detailRows, paidIds, knownOpenIds).slice(0, 20);
+          for (const id of ids) {
+            try {
+              const byIdRows = await fetchPartnermaticPaymentSummaryByPaymentId(token, id);
+              const byId = splitNetworkV2SummaryForPayout(byIdRows);
+              if (byId.payments.length) {
+                const replaceIds = new Set(
+                  byId.payments.map((line) => line.paymentId).filter((paymentId) => paymentId.length > 0),
+                );
+                for (let i = payments.length - 1; i >= 0; i -= 1) {
+                  if (replaceIds.has(payments[i].paymentId)) payments.splice(i, 1);
+                }
+                payments.push(...byId.payments);
+                continue;
+              }
+              const detailById = await fetchPartnermaticPaymentDetailsByPaymentId(token, id);
+              const open = collectNetworkV2OpenPaymentBatches(detailById, paidIds, today);
+              const batch = open.find((line) => line.paymentId === id);
+              if (!batch) continue;
+              for (let i = payments.length - 1; i >= 0; i -= 1) {
+                if (payments[i].paymentId === id) payments.splice(i, 1);
+              }
+              payments.push({
+                paymentId: id,
+                paidDate: null,
+                requestDate: batch.requestDate || today,
+                amountUsd: batch.amountUsd,
+                status: 'To be Paid',
+                type: '—',
+              });
+            } catch {
+              /* 按单号查询失败时，保留日期查询已经得到的行 */
+            }
+          }
+          paymentInProgressUsd = roundMoney(
+            payments
+              .filter((line) => !isNetworkV2SummaryActualStatus(line.status))
+              .reduce((sum, line) => sum + line.amountUsd, 0),
+          );
         }
         paymentInProgressUsd = roundMoney(paymentInProgressUsd);
       } catch {

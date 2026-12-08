@@ -5,6 +5,8 @@ import {
   parseRewardooPortalSiteOptions,
   pickRewardooPortalSite,
   rewardooPortalSiteFromRedirect,
+  rewardooPreferredSiteSlug,
+  rewardooRedirectUrl,
 } from './rewardoo-portal';
 
 /**
@@ -91,6 +93,17 @@ function runTests() {
     pickRewardooPortalSite([{ slug: 'antoskaidet', label: 'antoskaidet' }], 'other'),
     'antoskaidet',
   );
+  assert.equal(rewardooPreferredSiteSlug('storyunfolded'), 'storyunfolded');
+  assert.equal(rewardooPreferredSiteSlug('leijing870@gmail.com'), null);
+  assert.equal(rewardooRedirectUrl('/site/choose'), 'https://account.rewardoo.com/site/choose');
+  assert.equal(
+    rewardooRedirectUrl('https://www.rewardoo.com/storyunfolded/creator/payment/list'),
+    'https://www.rewardoo.com/storyunfolded/creator/payment/list',
+  );
+  const named = parseRewardooPortalSiteOptions({
+    data: [{ site_name: 'storyunfolded', url: 'https://www.rewardoo.com/storyunfolded' }],
+  });
+  assert.equal(pickRewardooPortalSite(named, 'storyunfolded'), 'storyunfolded');
 
   console.log('rewardoo-portal.test.ts: ok');
 }

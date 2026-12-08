@@ -156,6 +156,8 @@ export interface CommissionPayoutAccountBlock {
   payoutLoginSaved?: boolean;
   /** 已保存的登录名 */
   payoutLoginUsername?: string;
+  /** 渠道所属员工。Rewardoo 合并钱包时不能跨员工。 */
+  ownerUserId?: number;
 }
 
 export interface CommissionPayoutOverview {
@@ -264,6 +266,7 @@ export class CommissionPayoutService {
       if (!snap) {
         blocks.push({
           channelAccountId: group.primary.id,
+          ownerUserId: group.primary.ownerUserId,
           displayName,
           affiliateAlias,
           availableToWithdrawUsd: null,
@@ -288,6 +291,7 @@ export class CommissionPayoutService {
         : Number(snap.paidInMonthUsd);
       blocks.push({
         channelAccountId: group.primary.id,
+        ownerUserId: group.primary.ownerUserId,
         displayName,
         affiliateAlias,
         availableToWithdrawUsd:
@@ -323,7 +327,7 @@ export class CommissionPayoutService {
         notes:
           code === 'rewardoo'
             ? [
-                'Rewardoo 提现为账号钱包级：频道 Token 不同也可共用同一套打款记录（任一 Token 可拉全量）。',
+                'Rewardoo 提现按员工的账号钱包。同一员工、同一账号名的多个 channel 共用一份打款，不会写到其他员工。',
                 '月份为可选筛选，按 Paid Date 过滤列表。',
               ]
             : [
@@ -410,28 +414,38 @@ export class CommissionPayoutService {
 
     if (code === 'rewardoo') {
       /**
-       * RW 频道 Token 可不同，但打款是账号钱包级：任意一个可用 Token 拉到的 Payments
-       * 即该钱包全部打款记录。成功一次后复用到全部频道，避免重复打接口与叠卡。
+       * 每个员工、每个账号名单独拉钱包。
+       * 同一账号的多个 channel 可以共用这一次结果，不能写到其他员工或其他账号。
        */
-      const groups = this.collapseRewardooAccountsByToken(accounts);
-      let walletBlock: CommissionPayoutAccountBlock | null = null;
-      let lastFail: CommissionPayoutAccountBlock | null = null;
-
-      for (const group of groups) {
-        const attempt = await this.buildRewardooAccountLatest(group.primary);
-        if (attempt.error) {
-          lastFail = attempt;
-          continue;
-        }
-        /** 任一频道 Token 成功即拿到钱包全量打款，不再试其它频道 */
-        walletBlock = attempt;
-        break;
+      const accountGroups = new Map<string, typeof accounts>();
+      for (const account of accounts) {
+        const name = account.displayName.trim().toLowerCase();
+        const key = name
+          ? `${account.ownerUserId}|${name}`
+          : `${account.ownerUserId}|id:${account.id}`;
+        const list = accountGroups.get(key);
+        if (list) list.push(account);
+        else accountGroups.set(key, [account]);
       }
 
-      const shared = walletBlock ?? lastFail;
-      if (!shared) {
-        /* 无账号 */
-      } else {
+      for (const groupAccounts of accountGroups.values()) {
+        const groups = this.collapseRewardooAccountsByToken(groupAccounts);
+        let walletBlock: CommissionPayoutAccountBlock | null = null;
+        let lastFail: CommissionPayoutAccountBlock | null = null;
+
+        for (const group of groups) {
+          const attempt = await this.buildRewardooAccountLatest(group.primary);
+          if (attempt.error) {
+            lastFail = attempt;
+            continue;
+          }
+          walletBlock = attempt;
+          break;
+        }
+
+        const shared = walletBlock ?? lastFail;
+        if (!shared) continue;
+
         const allAliases = [
           ...new Set(
             groups
@@ -440,15 +454,13 @@ export class CommissionPayoutService {
               .filter(Boolean),
           ),
         ];
-        const primaryName =
-          groups.find((g) => g.primary.id === shared.channelAccountId)?.primary.displayName ??
-          groups[0]?.primary.displayName ??
-          shared.displayName;
+        const primaryName = groupAccounts[0]?.displayName || shared.displayName;
         const payments = filterMonth
           ? shared.payments.filter((p) => p.paidDate?.startsWith(`${filterMonth}-`))
           : shared.payments;
-        const viewBlock: CommissionPayoutAccountBlock = {
+        blocks.push({
           ...shared,
+          ownerUserId: groupAccounts[0]?.ownerUserId,
           displayName: `Rewardoo 钱包 · ${primaryName}`,
           affiliateAlias: allAliases.length ? allAliases.join(' / ') : '账号级提现',
           payments,
@@ -456,9 +468,8 @@ export class CommissionPayoutService {
             ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
             : shared.paidInMonthUsd,
           orderSide: emptyOrderSide(),
-        };
-        blocks.push(viewBlock);
-        for (const account of accounts) {
+        });
+        for (const account of groupAccounts) {
           await this.upsertPayoutSnapshot(code, account, shared, syncedAt);
         }
       }
@@ -513,7 +524,7 @@ export class CommissionPayoutService {
         notes:
           code === 'rewardoo'
             ? [
-                'Rewardoo 打款按账号钱包：频道 Token 可不同，任一可用 Token 即可拉全量打款并写到全部频道。',
+                'Rewardoo 按员工的账号分别同步。同一账号的多个 channel 共用这一次结果，不会写到其他员工。',
                 '之后打开页面将直接读库，无需再等。',
               ]
             : [
@@ -567,7 +578,8 @@ export class CommissionPayoutService {
   }
 
   /**
-   * Rewardoo 提现按 API Token（出版社钱包）合并；同 Token 多频道只展示/同步一次。
+   * Rewardoo 提现按员工 + API Token 合并。
+   * 同一个人的同 Token 多频道只展示/同步一次，不能把两个员工并成一个钱包。
    */
   private collapseRewardooAccountsByToken(
     accounts: Array<{
@@ -592,7 +604,7 @@ export class CommissionPayoutService {
       try {
         const cred = this.crypto.decrypt<{ apiToken: string }>(account.credentialsEnc);
         const token = cred.apiToken?.trim();
-        if (token) tokenKey = `token:${token}`;
+        if (token) tokenKey = `token:${account.ownerUserId}:${token}`;
       } catch {
         /* 解密失败则按账号单独成组 */
       }
@@ -1269,7 +1281,8 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 不同 Token 若拉到同一套 Payment ID（同一钱包），合并为一块，避免累计已支付翻倍。
+   * 同一员工下，不同 Token 若拉到同一套 Payment ID，合并为一块。
+   * 不跨员工合并，避免全公司同步时把别人的钱包折进同一个人。
    */
   private mergeRewardooDuplicateWallets(
     blocks: CommissionPayoutAccountBlock[],
@@ -1279,14 +1292,15 @@ export class CommissionPayoutService {
       /**
        * 有打款列表按 Payment 指纹合并；同错同名异常卡也合并，避免 rw 叠出多张一样的「异常」。
        */
+      const owner = block.ownerUserId ?? block.channelAccountId;
       const fp = block.payments.length
-        ? block.payments
+        ? `${owner}|${block.payments
             .map((p) => `${p.paymentId}|${p.amountUsd.toFixed(2)}`)
             .sort()
-            .join(';')
+            .join(';')}`
         : block.error
-          ? `err:${String(block.error).slice(0, 120)}|${block.displayName}`
-          : `empty:${block.displayName}`;
+          ? `${owner}|err:${String(block.error).slice(0, 120)}|${block.displayName}`
+          : `${owner}|empty:${block.displayName}`;
       const existing = byFp.get(fp);
       if (!existing) {
         byFp.set(fp, { ...block, payments: [...block.payments] });

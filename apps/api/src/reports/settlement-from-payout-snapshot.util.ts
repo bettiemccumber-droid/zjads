@@ -69,7 +69,8 @@ function addHalf(
 ): void {
   const day = Number(ymd.slice(8, 10));
   if (kind === 'receivable') {
-    if (day <= 15) out.receivableH1 += amount;
+    /** 5 号那档是上半月，15 号及以后是下半月。15 号当天算下半月。 */
+    if (day < 15) out.receivableH1 += amount;
     else out.receivableH2 += amount;
   } else if (day <= 15) out.actualH1 += amount;
   else out.actualH2 += amount;

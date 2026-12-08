@@ -123,6 +123,56 @@ assert.strictEqual(stayed.receivableH1, 622.42);
 assert.strictEqual(stayed.receivableH2, 0);
 assert.strictEqual(stayed.actualH1, 0);
 assert.strictEqual(stayed.actualH2, 622.42);
+
+/** 11 月 5 日和 15 日两笔：15 号当天的应收在下半月，实收仍按付款日 */
+const novemberRw = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paymentId: '8248127',
+      paidDate: '2026-11-11',
+      requestDate: '2026-11-05',
+      amountUsd: 161.1,
+      status: 'withdrawn',
+    },
+    {
+      paymentId: '8248758',
+      paidDate: '2026-11-23',
+      requestDate: '2026-11-15',
+      amountUsd: 186.83,
+      status: 'withdrawn',
+    },
+  ],
+  '2026-11',
+);
+assert.strictEqual(novemberRw.receivableH1, 161.1);
+assert.strictEqual(novemberRw.receivableH2, 186.83);
+assert.strictEqual(novemberRw.actualH1, 161.1);
+assert.strictEqual(novemberRw.actualH2, 186.83);
+
+/** 10 月同样两笔：5 号申请的在上半月，15 号申请的在下半月 */
+const octoberRw = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paymentId: '8246998',
+      paidDate: '2026-10-13',
+      requestDate: '2026-10-05',
+      amountUsd: 514.64,
+      status: 'withdrawn',
+    },
+    {
+      paymentId: '8247498',
+      paidDate: '2026-10-21',
+      requestDate: '2026-10-15',
+      amountUsd: 359.51,
+      status: 'withdrawn',
+    },
+  ],
+  '2026-10',
+);
+assert.strictEqual(octoberRw.receivableH1, 514.64);
+assert.strictEqual(octoberRw.receivableH2, 359.51);
+assert.strictEqual(octoberRw.actualH1, 514.64);
+assert.strictEqual(octoberRw.actualH2, 359.51);
 const stayedEarlier = aggregatePayoutSnapshotForSettlement(
   [
     {

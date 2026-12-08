@@ -786,7 +786,7 @@ export class SettlementMonthlyReportService {
       },
       {
         rowKey: 'recv_h1',
-        label: '应收佣金·上半月(1–15日)',
+        label: '应收佣金·上半月(1–14日)',
         rowType: 'money',
         values: recvH1,
         totalUsd: 0,

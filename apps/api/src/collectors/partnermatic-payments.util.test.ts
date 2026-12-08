@@ -63,6 +63,27 @@ function runTests() {
   assert.equal(onHold.payments.length, 2);
   assert.equal(onHold.payments.every((p) => p.paidDate == null), true);
 
+  /**
+   * PartnerMatic：已有提现单号、状态 To be Paid、有申请日、没有付款日。
+   * 8267853 / $961.67，申请日 2026-12-05，落在 12 月上半月应收。
+   */
+  const toBePaid: NetworkV2PaymentSummaryRow = {
+    payment_id: 8267853,
+    amount: 961.67,
+    status: 'To be Paid',
+    request_date: '2026-12-05 01:15:24',
+  };
+  const dec = aggregateNetworkV2PaymentSummaryForSettlement([toBePaid], '2026-12');
+  assert.equal(dec.receivableH1, 961.67);
+  assert.equal(dec.actualH1, 0);
+  const openWithdrawal = splitNetworkV2SummaryForPayout([toBePaid]);
+  assert.equal(openWithdrawal.paymentInProgressUsd, 961.67);
+  assert.equal(openWithdrawal.paidTotalUsd, 0);
+  assert.equal(openWithdrawal.payments[0]?.paymentId, '8267853');
+  assert.equal(openWithdrawal.payments[0]?.paidDate, null);
+  assert.equal(openWithdrawal.payments[0]?.requestDate, '2026-12-05');
+  assert.equal(openWithdrawal.payments[0]?.status, 'To be Paid');
+
   /** 状态文案对不上已付/在途词表时，付款单也不能丢掉 */
   const odd = splitNetworkV2SummaryForPayout([
     {

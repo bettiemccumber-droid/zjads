@@ -184,17 +184,20 @@ export async function fetchNetworkV2PaymentSummaryForRange(
 }
 
 /**
- * 在途：Payment in Progress、Pending、On Hold。
+ * 在途：Payment in Progress、Pending、On Hold、To be Paid。
  * LinkHaitao 卡片写 On Hold，列表状态是 Pending。
+ * PartnerMatic 已生成提现单、尚未付款时，列表状态是 To be Paid。
  */
 export function isNetworkV2SummaryReceivableStatus(status: string): boolean {
   const s = status.toLowerCase();
+  const compact = s.replace(/[\s_-]+/g, '');
   return (
     s.includes('pending') ||
     s.includes('progress') ||
     s.includes('processing') ||
     s.includes('hold') ||
-    s === 'unpaid'
+    s === 'unpaid' ||
+    compact === 'tobepaid'
   );
 }
 

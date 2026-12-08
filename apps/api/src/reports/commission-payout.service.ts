@@ -32,7 +32,11 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
-import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
+import { fetchPartnerMaticOrders } from '../collectors/partnermatic.collector';
+import {
+  fetchPartnermaticPaymentSummary,
+  sumPartnermaticSettledUnpaidCommission,
+} from '../collectors/partnermatic-payments.util';
 import { fetchPartnermaticPaymentDetailsByValidationDate } from '../collectors/partnermatic-payment-details.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
 import { fetchUltrainfluencePaymentDetailsByValidationDate } from '../collectors/ultrainfluence-payment-details.util';
@@ -734,6 +738,26 @@ export class CommissionPayoutService {
         paymentInProgressUsd = roundMoney(paymentInProgressUsd);
       } catch {
         /* 明细失败时保留 Summary 里已经拿到的在途 */
+      }
+      if (code === 'partnermatic') {
+        try {
+          const txRows = await fetchPartnerMaticOrders(token, rangeBegin, today);
+          const settledUnpaid = sumPartnermaticSettledUnpaidCommission(txRows);
+          const gap = roundMoney(settledUnpaid - paymentInProgressUsd);
+          if (gap > 0) {
+            paymentInProgressUsd = settledUnpaid;
+            payments.push({
+              paymentId: '',
+              paidDate: null,
+              requestDate: today,
+              amountUsd: gap,
+              status: 'In Progress',
+              type: 'Settled unpaid',
+            });
+          }
+        } catch {
+          /* 订单支付状态拉失败时，保留付款列表里已经得到的在途 */
+        }
       }
       const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,

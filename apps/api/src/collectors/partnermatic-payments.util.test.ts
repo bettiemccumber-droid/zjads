@@ -7,7 +7,10 @@ import {
   classifyV2UnpaidBalance,
   splitNetworkV2SummaryForPayout,
 } from './network-v2-payment-summary.util';
-import { splitPartnermaticSummaryForPayout } from './partnermatic-payments.util';
+import {
+  splitPartnermaticSummaryForPayout,
+  sumPartnermaticSettledUnpaidCommission,
+} from './partnermatic-payments.util';
 
 function runTests() {
   const inProgress: NetworkV2PaymentSummaryRow = {
@@ -71,6 +74,33 @@ function runTests() {
   assert.equal(odd.paymentInProgressUsd, 2957.62);
   assert.equal(odd.paidTotalUsd, 0);
   assert.equal(odd.payments.length, 1);
+
+  assert.equal(
+    sumPartnermaticSettledUnpaidCommission([
+      {
+        status: 'Approved',
+        paid_status: 0,
+        paid_date: null,
+        settlement_date: '2026-12-01',
+        sale_comm: 961.67,
+      },
+      {
+        status: 'Approved',
+        paid_status: 1,
+        paid_date: '2026-11-20',
+        settlement_date: '2026-11-01',
+        sale_comm: 100,
+      },
+      {
+        status: 'Pending',
+        paid_status: 0,
+        paid_date: null,
+        settlement_date: null,
+        sale_comm: 50,
+      },
+    ]),
+    961.67,
+  );
 
   /** 没发起提现：已核准未付留在可提现，在途是 0 */
   const cg = classifyV2UnpaidBalance(0, 94.85);

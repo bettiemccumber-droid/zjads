@@ -379,53 +379,7 @@ export default function SettlementClassicMonthlyPanel({
   }, [isAdmin, scopeUserId, monthStr, effectiveScopeUserId, loadReport]);
 
   /**
-   * 从各联盟 Payment API 拉应收/实收，写入后再刷新报表。
-   */
-  const syncPayments = useCallback(async () => {
-    setSyncingPayments(true);
-    const companyWide = isAdmin && scopeUserId == null;
-    setPaymentsSyncNote({
-      type: 'info',
-      text: companyWide
-        ? '正在为全员填入：只读佣金打款缓存里的在途应收和已付实收（不打联盟）…'
-        : '正在填入：应收取打款在途；实收优先佣金打款缓存，无该月 Paid 才打联盟…',
-    });
-    try {
-      const body: { month: string; userId?: string } = { month: monthStr };
-      if (effectiveScopeUserId != null) {
-        body.userId = String(effectiveScopeUserId);
-      }
-      const { data } = await api.post<ApiResult<PaymentsSyncResult>>(
-        '/reports/settlement-monthly/sync-all-payments',
-        body,
-        { timeout: companyWide ? 120_000 : 300_000 },
-      );
-      if (!data.success) {
-        setPaymentsSyncNote({ type: 'error', text: data.message || '打款同步失败' });
-        message.error(data.message || '打款同步失败');
-        return;
-      }
-      const summary = summarizePaymentsSync(data.data);
-      setPaymentsSyncNote(summary);
-      if (summary.type === 'success') message.success(summary.text);
-      else if (summary.type === 'warning') message.warning(summary.text);
-      else message.error(summary.text);
-      await loadReport();
-    } catch (error) {
-      const raw =
-        typeof error === 'object' && error && 'response' in error
-          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
-          : undefined;
-      const text = typeof raw === 'string' && raw ? raw : '打款同步失败或超时，请稍后重试';
-      setPaymentsSyncNote({ type: 'error', text });
-      message.error(text);
-    } finally {
-      setSyncingPayments(false);
-    }
-  }, [effectiveScopeUserId, isAdmin, loadReport, monthStr, scopeUserId]);
-
-  /**
-   * 一键核算：单员工 = Google 广告费 + 应收/实收；全公司跳过 Google API（防卡死），只填应收/实收。
+   * 一键核算同步广告费。应收和实收由报表打开时按佣金打款缓存计算。
    */
   const syncAccount = useCallback(async () => {
     setSyncingAccount(true);
@@ -1298,8 +1252,8 @@ export default function SettlementClassicMonthlyPanel({
           <Tooltip
             title={
               isAdmin && scopeUserId == null
-                ? '全公司：跳过 Google 广告费 API（沿用库内），只快填全员应收/实收；广告费请点「同步广告费」或选员工'
-                : '同步 Google 广告费；应收取打款在途；实收先读佣金打款缓存，无该月 Paid 才打联盟'
+                ? '全公司：跳过 Google 广告费 API（沿用库内）。应收和实收打开报表时从佣金打款缓存计算'
+                : '同步 Google 广告费。应收按申请日、实收按付款日，打开报表时从佣金打款缓存计算'
             }
           >
             <Button
@@ -1310,23 +1264,6 @@ export default function SettlementClassicMonthlyPanel({
               disabled={loading || syncingAdSpend || syncingPayments}
             >
               一键核算
-              {isAdmin && scopeUserId == null ? '（全员）' : ''}
-            </Button>
-          </Tooltip>
-          <Tooltip
-            title={
-              isAdmin && scopeUserId == null
-                ? '全公司：只读佣金打款缓存里的在途应收和已付实收，绝不打联盟；缺数据请先在「佣金打款」同步，或改选员工'
-                : '应收取打款在途（Rewardoo 记 Payment in Progress；读不到才用已通过且未支付）。实收默认取佣金打款缓存，无该月 Paid 才打联盟'
-            }
-          >
-            <Button
-              icon={<SyncOutlined />}
-              onClick={() => void syncPayments()}
-              loading={syncingPayments && !syncingAccount}
-              disabled={loading || syncingAccount}
-            >
-              同步应收/实收
               {isAdmin && scopeUserId == null ? '（全员）' : ''}
             </Button>
           </Tooltip>
@@ -1536,22 +1473,6 @@ export default function SettlementClassicMonthlyPanel({
               </span>
             </span>
           </div>
-          {(report?.canEditActualCommission ?? false) && (
-            <Space size={8}>
-              <Tooltip title="先读打款缓存；无该月 Request/Paid 时自动按月打联盟">
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<SyncOutlined />}
-                  loading={syncingPayments && !syncingAccount}
-                  disabled={loading || syncingAccount}
-                  onClick={() => void syncPayments()}
-                >
-                  同步应收/实收
-                </Button>
-              </Tooltip>
-            </Space>
-          )}
         </div>
         <div className="sr-section-body">
           <Spin spinning={loading || syncingPayments}>
@@ -1578,26 +1499,13 @@ export default function SettlementClassicMonthlyPanel({
                 }
               />
             )}
-            {(report?.canEditActualCommission ?? false) &&
-              receivableTotalUsd <= 0 &&
-              actualTotalUsd <= 0 &&
-              !syncingPayments &&
-              !paymentsSyncNote && (
+            {receivableTotalUsd <= 0 && actualTotalUsd <= 0 && !loading && !paymentsSyncNote && (
                 <Alert
-                  type="warning"
+                  type="info"
                   showIcon
                   style={{ margin: '12px 16px 0' }}
-                  message="应收/实收尚未填入"
-                  description={
-                    isCompanyWide
-                      ? '点「同步应收/实收（全员）」或「一键核算（全员）」可为全部员工写入本月应收/实收。'
-                      : '账期/失效来自订单。应收/实收：点「同步应收/实收」或「一键核算」。'
-                  }
-                  action={
-                    <Button size="small" type="primary" onClick={() => void syncPayments()}>
-                      立即同步
-                    </Button>
-                  }
+                  message="本月没有落在申请日或付款日上的提现"
+                  description="应收和实收直接来自佣金打款缓存。已支付的仍留在申请日那一旬。没有缓存时，先在佣金打款里同步该账号。"
                 />
               )}
             {!cols.length ? (

@@ -39,10 +39,10 @@ const agg = aggregatePayoutSnapshotForSettlement(
   '2026-03',
 );
 
-assert.strictEqual(agg.receivableH1, 100);
-assert.strictEqual(agg.receivableH2, 0);
+assert.strictEqual(agg.receivableH1, 155.5); // 100 在途 + 55.5 已付仍留在申请日
+assert.strictEqual(agg.receivableH2, 12); // withdrawn 没有付款日，申请日仍是应收
 assert.strictEqual(agg.actualH1, 0);
-assert.strictEqual(agg.actualH2, 67.5); // 55.5 + 12（withdrawn 用 requestDate 落 H2）
+assert.strictEqual(agg.actualH2, 55.5);
 
 const parsed = parsePayoutSnapshotPaymentsJson([
   { paymentId: 1, paidDate: '2026-01-01', requestDate: null, amountUsd: '3.2', status: 'Paid' },
@@ -103,6 +103,38 @@ assert.strictEqual(toBePaid.receivableH1, 2286.49);
 assert.strictEqual(toBePaid.receivableH2, 0);
 assert.strictEqual(toBePaid.actualH1, 0);
 assert.strictEqual(toBePaid.actualH2, 0);
+
+/** 12 月 5 日发起、12 月 20 日付掉：上半月应收留下，下半月另记实收 */
+const stayed = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paymentId: '8267854',
+      paidDate: '2026-12-20',
+      requestDate: '2026-12-05',
+      amountUsd: 622.42,
+      status: 'Paid',
+    },
+  ],
+  '2026-12',
+);
+assert.strictEqual(stayed.receivableH1, 622.42);
+assert.strictEqual(stayed.receivableH2, 0);
+assert.strictEqual(stayed.actualH1, 0);
+assert.strictEqual(stayed.actualH2, 622.42);
+const stayedEarlier = aggregatePayoutSnapshotForSettlement(
+  [
+    {
+      paymentId: '8267854',
+      paidDate: '2026-12-20',
+      requestDate: '2026-12-05',
+      amountUsd: 622.42,
+      status: 'Paid',
+    },
+  ],
+  '2026-11',
+);
+assert.strictEqual(stayedEarlier.receivableH1, 0);
+assert.strictEqual(stayedEarlier.actualH2, 0);
 
 const placed = placeOpenInProgressInMonth(608.17, '2026-12', '2026-12-05');
 assert.strictEqual(placed?.usdH1, 608.17);

@@ -77,7 +77,7 @@ function addHalf(
 
 /**
  * 将佣金打款缓存行按结算月拆成应收/实收上下半月。
- * 规则对齐各平台 Payment 同步：在途按 requestDate，已付按 paidDate。
+ * 应收按申请日，付掉以后仍留在申请日。实收另按付款日。同一笔可以两边都有。
  */
 export function aggregatePayoutSnapshotForSettlement(
   lines: PayoutSnapshotPaymentLine[],
@@ -97,28 +97,24 @@ export function aggregatePayoutSnapshotForSettlement(
     const status = String(line.status ?? '');
     if (isRejectedStatus(status)) continue;
 
-    if (isPayoutSnapshotReceivableStatus(status)) {
-      const ymd =
-        ymdInMonth(line.requestDate, month) || ymdInMonth(line.paidDate, month);
-      if (ymd) addHalf(out, 'receivable', ymd, amount);
-      continue;
+    const requestYmd = ymdInMonth(line.requestDate, month);
+    const paidYmd = ymdInMonth(line.paidDate, month);
+    const open = isPayoutSnapshotReceivableStatus(status);
+    const paid = isPayoutSnapshotActualStatus(status);
+
+    /**
+     * 有申请日就记应收，已支付的不拿掉。
+     * 在途行有时只有页面上的一个日期，落在 paidDate 上，这时用这个日期当申请日。
+     */
+    if (requestYmd) {
+      addHalf(out, 'receivable', requestYmd, amount);
+    } else if (open && paidYmd) {
+      addHalf(out, 'receivable', paidYmd, amount);
     }
 
-    if (isPayoutSnapshotActualStatus(status)) {
-      const ymd =
-        ymdInMonth(line.paidDate, month) || ymdInMonth(line.requestDate, month);
-      if (ymd) addHalf(out, 'actual', ymd, amount);
-      continue;
+    if (paid && paidYmd) {
+      addHalf(out, 'actual', paidYmd, amount);
     }
-
-    // 状态不明：有当月 paidDate 算实收，否则 requestDate 算应收
-    const paid = ymdInMonth(line.paidDate, month);
-    if (paid) {
-      addHalf(out, 'actual', paid, amount);
-      continue;
-    }
-    const req = ymdInMonth(line.requestDate, month);
-    if (req) addHalf(out, 'receivable', req, amount);
   }
 
   const round = (n: number) => Math.round(n * 100) / 100;

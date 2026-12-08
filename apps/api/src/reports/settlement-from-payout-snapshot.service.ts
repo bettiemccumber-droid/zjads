@@ -17,8 +17,6 @@ import {
   placeOpenInProgressInMonth,
   rewardooOpenInProgressUsd,
 } from './settlement-from-payout-snapshot.util';
-import { stashPaymentSyncHalves } from './settlement-payment-sync-feedback.util';
-
 /**
  * 快照上的在途合计。非正数当 0。
  */
@@ -94,6 +92,90 @@ export class SettlementFromPayoutSnapshotService {
       orderBy: { id: 'asc' },
     });
 
+    const { receivableBatch, actualBatch, synced } = await this.evaluatePayoutMonth(accounts, month);
+
+    const actualToSave: Record<string, { usdH1: number; usdH2: number }> = {};
+    for (const [key, half] of Object.entries(actualBatch)) {
+      if (half.usdH1 + half.usdH2 > 0) actualToSave[key] = half;
+    }
+    if (Object.keys(receivableBatch).length || Object.keys(actualToSave).length) {
+      await persistPaymentHalvesByAccountOwner(
+        this.receivable,
+        this.actual,
+        user,
+        month,
+        accounts.map((a) => ({ id: a.id, ownerUserId: a.ownerUserId })),
+        receivableBatch,
+        actualToSave,
+      );
+    }
+
+    await this.fillApprovedUnpaidWhereUnread(user, month, queryUserId, synced);
+
+    return { month, source: 'commission_payout_snapshot', synced };
+  }
+
+  /**
+   * 按佣金打款缓存算出各月应收/实收，不写入结算表。
+   * 应收含后来已支付的提现，仍记在申请日。
+   */
+  async readHalvesForOwners(
+    ownerIds: number[],
+    months: string[],
+  ): Promise<
+    Map<string, { receivable: Record<string, { usdH1: number; usdH2: number }>; actual: Record<string, { usdH1: number; usdH2: number }> }>
+  > {
+    const out = new Map<
+      string,
+      { receivable: Record<string, { usdH1: number; usdH2: number }>; actual: Record<string, { usdH1: number; usdH2: number }> }
+    >();
+    if (!ownerIds.length || !months.length) return out;
+    const accounts = await this.prisma.channelAccount.findMany({
+      where: {
+        ownerUserId: { in: ownerIds },
+        isActive: true,
+        platform: {
+          code: {
+            in: [
+              'rewardoo',
+              'linkbux',
+              'linkhaitao',
+              'partnermatic',
+              'ultrainfluence',
+              'famesta',
+              'collabglow',
+              'brandsparkhub',
+            ],
+          },
+        },
+      },
+      include: { platform: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const month of months) {
+      const evaluated = await this.evaluatePayoutMonth(accounts, month);
+      out.set(month, { receivable: evaluated.receivableBatch, actual: evaluated.actualBatch });
+    }
+    return out;
+  }
+
+  /**
+   * 把打款缓存拆成本月应收/实收。不落库。
+   */
+  private async evaluatePayoutMonth(
+    accounts: Array<{
+      id: number;
+      displayName: string;
+      affiliateAlias: string;
+      ownerUserId: number;
+      platform: { code: string };
+    }>,
+    month: string,
+  ): Promise<{
+    receivableBatch: Record<string, { usdH1: number; usdH2: number }>;
+    actualBatch: Record<string, { usdH1: number; usdH2: number }>;
+    synced: PayoutSnapshotImportLine[];
+  }> {
     const accountIds = accounts.map((a) => a.id);
     const snapshots = accountIds.length
       ? await this.prisma.commissionPayoutSnapshot.findMany({
@@ -104,7 +186,6 @@ export class SettlementFromPayoutSnapshotService {
         })
       : [];
     const snapByAccount = new Map(snapshots.map((s) => [s.channelAccountId, s]));
-
     const receivableBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const actualBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const synced: PayoutSnapshotImportLine[] = [];
@@ -140,8 +221,8 @@ export class SettlementFromPayoutSnapshotService {
       let receivable = { usdH1: agg.receivableH1, usdH2: agg.receivableH2 };
       let actual = { usdH1: agg.actualH1, usdH2: agg.actualH2 };
       /**
-       * 在途卡片有时只写在快照合计上，没有进明细。
-       * 本月明细没有在途时，用这个合计放进当前月，不灌进历史月。
+       * 明细里没有落在本月的提现时，才用在途卡片合计放进当前月。
+       * 已支付的提现已经按申请日留在应收里，不会被卡片盖掉。
        */
       if (receivable.usdH1 + receivable.usdH2 <= 0) {
         const open =
@@ -158,10 +239,6 @@ export class SettlementFromPayoutSnapshotService {
         const placed = placeOpenInProgressInMonth(open, month, anchor);
         if (placed) receivable = placed;
       }
-      /**
-       * 缓存读取成功就写入在途应收，含 0，避免旧的订单账面留在应收里。
-       * 缓存报错且本月金额为 0 时不覆盖。
-       */
       const monthSum = receivable.usdH1 + receivable.usdH2 + actual.usdH1 + actual.usdH2;
       const cacheFailedEmpty = Boolean(snap.lastError?.trim()) && monthSum <= 0;
       let lineError: string | undefined =
@@ -177,14 +254,15 @@ export class SettlementFromPayoutSnapshotService {
       if (!keepWallet) {
         receivable = { usdH1: 0, usdH2: 0 };
         actual = { usdH1: 0, usdH2: 0 };
-        receivableBatch[key] = receivable;
-        actualBatch[key] = actual;
         lineError = undefined;
-      } else if (!cacheFailedEmpty) {
-        stashPaymentSyncHalves(receivableBatch, actualBatch, key, receivable, actual);
-        if (monthSum > 0) lineError = undefined;
+      } else if (cacheFailedEmpty) {
+        receivable = { usdH1: 0, usdH2: 0 };
+        actual = { usdH1: 0, usdH2: 0 };
+      } else if (monthSum > 0) {
+        lineError = undefined;
       }
-
+      receivableBatch[key] = receivable;
+      actualBatch[key] = actual;
       synced.push({
         channelAccountId: account.id,
         displayName: account.displayName,
@@ -198,21 +276,7 @@ export class SettlementFromPayoutSnapshotService {
       });
     }
 
-    if (Object.keys(receivableBatch).length || Object.keys(actualBatch).length) {
-      await persistPaymentHalvesByAccountOwner(
-        this.receivable,
-        this.actual,
-        user,
-        month,
-        accounts.map((a) => ({ id: a.id, ownerUserId: a.ownerUserId })),
-        receivableBatch,
-        actualBatch,
-      );
-    }
-
-    await this.fillApprovedUnpaidWhereUnread(user, month, queryUserId, synced);
-
-    return { month, source: 'commission_payout_snapshot', synced };
+    return { receivableBatch, actualBatch, synced };
   }
 
   /**

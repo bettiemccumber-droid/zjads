@@ -9,7 +9,7 @@ import { buildOrderDateRangeFilter } from '../common/order-date-range.util';
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettlementActualCommissionService } from './settlement-actual-commission.service';
-import { SettlementReceivableCommissionService } from './settlement-receivable-commission.service';
+import { SettlementFromPayoutSnapshotService } from './settlement-from-payout-snapshot.service';
 import { SettlementAdSpendService } from './settlement-ad-spend.service';
 import { SettlementUsdCnyRateService } from './settlement-usd-cny-rate.service';
 import { parseLinkedCustomerIds } from '../ad-sources/linked-customer-ids.util';
@@ -18,10 +18,6 @@ import {
   sortSettlementColumns,
 } from './settlement-column-order.util';
 import { monthToDateRange, roundMoney, utcMonthKey, yearToDateRange } from './settlement-monthly.util';
-import {
-  buildScopeKeysForCommissionLoad,
-  pickCommissionHalfForAccount,
-} from './settlement-commission-load.util';
 import {
   canEditSettlementActualCommission,
   resolveSettlementReportScopeKey,
@@ -130,7 +126,7 @@ export class SettlementMonthlyReportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly actualCommission: SettlementActualCommissionService,
-    private readonly receivableCommission: SettlementReceivableCommissionService,
+    private readonly payoutSnapshots: SettlementFromPayoutSnapshotService,
     private readonly adSpend: SettlementAdSpendService,
     private readonly usdCnyRateService: SettlementUsdCnyRateService,
   ) {}
@@ -177,7 +173,7 @@ export class SettlementMonthlyReportService {
       '应收/实收来自各平台 Payment API 同步或手工录入；全公司视图展示全部员工渠道列并汇总已保存数据。',
       '管理员在「全公司」可一键核算/同步全员；按员工查看时只核算该员工。',
       '广告费以 Google Ads API 为主（「同步广告费」/「一键核算」）；无权限 MCC 沿用 Sheet。多 MCC 会尽量按 Google 连接自动绑定子账号。',
-      '实收默认从「佣金打款」缓存按 Paid 填入（快）；缓存无该月打款时才打联盟。应收只取打款在途（Pending / In Progress / Unpaid），没有在途就是 0。账期/失效来自订单库。',
+      '应收和实收打开报表时从「佣金打款」缓存计算。应收按提现申请日，后来付掉也留在申请日；实收按付款日。可提现不进应收。账期/失效来自订单库。',
       '佣金列按平台渠道账号拆分（同 alias 多账号显示 RW1/RW2 等）。',
       '补充金额与「广告费可改」可保存；未保存时广告费等于库内（API/Sheet）汇总。',
       'CNY 折算按页头汇率：若配置了 SETTLEMENT_USD_CNY_RATE 用公司结算价，否则用公开中间价；可点刷新。',
@@ -264,9 +260,9 @@ export class SettlementMonthlyReportService {
     const actualTotal = actualRow?.totalUsd ?? 0;
 
     const notes: string[] = [
-      '月度行：账面/失效按 orderDate 所在月；应收是各月已保存的打款在途，不是订单账面。',
+      '月度行：账面/失效按 orderDate 所在月；应收按提现申请日从佣金打款缓存计算，已支付的仍留在申请日。',
       '年度合计与下方佣金矩阵为整年口径，与月度行之和一致。',
-      '实收佣金为各月已保存实收之和；请在月度报表中录入。',
+      '实收按付款日从佣金打款缓存计算。',
     ];
 
     return {
@@ -562,23 +558,13 @@ export class SettlementMonthlyReportService {
           }
         }
 
-        const scopeKeys = buildScopeKeysForCommissionLoad(reportScopeKey, ownerIds);
-        const recvSaved = await this.prisma.settlementReceivableCommission.findMany({
-          where: {
-            scopeKey: { in: scopeKeys },
-            month: { gte: `${year}-01`, lte: `${year}-12` },
-          },
-        });
+        const halvesByMonth = await this.payoutSnapshots.readHalvesForOwners(ownerIds, monthKeys);
         for (const month of monthKeys) {
-          const monthRows = recvSaved.filter((row) => row.month === month);
+          const recv = halvesByMonth.get(month)?.receivable ?? {};
           let sum = 0;
           for (const account of accounts) {
-            const half = pickCommissionHalfForAccount(
-              monthRows,
-              account.id,
-              account.ownerUserId,
-              reportScopeKey,
-            );
+            const half = recv[String(account.id)];
+            if (!half) continue;
             sum += half.usdH1 + half.usdH2;
           }
           recvByMonth[month] = sum;
@@ -727,51 +713,22 @@ export class SettlementMonthlyReportService {
     const sumVals = (vals: Record<string, number>) =>
       roundMoney(Object.values(vals).reduce((s, v) => s + v, 0));
 
-    const accountByKey = new Map(accounts.map((a) => [String(a.id), a]));
-
     const pickOverrideHalf = (
       halves: Record<string, { usdH1: number; usdH2: number }> | undefined,
       colKey: string,
     ) => halves?.[colKey] ?? halves?.[colKey.toLowerCase()] ?? { usdH1: 0, usdH2: 0 };
 
-    let receivableRows: Awaited<
-      ReturnType<PrismaService['settlementReceivableCommission']['findMany']>
-    > = [];
-    let actualRows: Awaited<ReturnType<PrismaService['settlementActualCommission']['findMany']>> =
-      [];
-
-    if (!overrides?.receivableHalves || !overrides?.actualHalves) {
-      const scopeKeys = buildScopeKeysForCommissionLoad(reportScopeKey, ownerIds);
-      const loads = await Promise.all([
-        overrides?.receivableHalves
-          ? Promise.resolve([])
-          : this.prisma.settlementReceivableCommission.findMany({
-              where: { month, scopeKey: { in: scopeKeys } },
-            }),
-        overrides?.actualHalves
-          ? Promise.resolve([])
-          : this.prisma.settlementActualCommission.findMany({
-              where: { month, scopeKey: { in: scopeKeys } },
-            }),
-      ]);
-      receivableRows = loads[0];
-      actualRows = loads[1];
-    }
+    const live =
+      !overrides?.receivableHalves || !overrides?.actualHalves
+        ? (await this.payoutSnapshots.readHalvesForOwners(ownerIds, [month])).get(month)
+        : undefined;
 
     const recvH1: Record<string, number> = {};
     const recvH2: Record<string, number> = {};
     for (const col of columns) {
-      const account = accountByKey.get(col.key);
       const half = overrides?.receivableHalves
         ? pickOverrideHalf(overrides.receivableHalves, col.key)
-        : account
-          ? pickCommissionHalfForAccount(
-              receivableRows,
-              account.id,
-              account.ownerUserId,
-              reportScopeKey,
-            )
-          : { usdH1: 0, usdH2: 0 };
+        : (live?.receivable[col.key] ?? { usdH1: 0, usdH2: 0 });
       recvH1[col.key] = roundMoney(half.usdH1);
       recvH2[col.key] = roundMoney(half.usdH2);
     }
@@ -783,17 +740,9 @@ export class SettlementMonthlyReportService {
     const actualH1: Record<string, number> = {};
     const actualH2: Record<string, number> = {};
     for (const col of columns) {
-      const account = accountByKey.get(col.key);
       const half = overrides?.actualHalves
         ? pickOverrideHalf(overrides.actualHalves, col.key)
-        : account
-          ? pickCommissionHalfForAccount(
-              actualRows,
-              account.id,
-              account.ownerUserId,
-              reportScopeKey,
-            )
-          : { usdH1: 0, usdH2: 0 };
+        : (live?.actual[col.key] ?? { usdH1: 0, usdH2: 0 });
       actualH1[col.key] = roundMoney(half.usdH1);
       actualH2[col.key] = roundMoney(half.usdH2);
     }

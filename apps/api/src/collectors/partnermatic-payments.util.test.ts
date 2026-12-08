@@ -7,6 +7,7 @@ import {
   classifyV2UnpaidBalance,
   splitNetworkV2SummaryForPayout,
 } from './network-v2-payment-summary.util';
+import { sumPartnermaticInTransitWithoutWithdrawalId } from './partnermatic-payment-details.util';
 import {
   splitPartnermaticSummaryForPayout,
   sumPartnermaticSettledUnpaidCommission,
@@ -74,6 +75,21 @@ function runTests() {
   assert.equal(odd.paymentInProgressUsd, 2957.62);
   assert.equal(odd.paidTotalUsd, 0);
   assert.equal(odd.payments.length, 1);
+
+  assert.equal(
+    sumPartnermaticInTransitWithoutWithdrawalId([
+      { amount: 163.75, payment_id: null, paid_date: null, sign_id: 'a' },
+      { amount: 679.45, payment_id: '', paid_date: null, sign_id: 'b' },
+      { amount: 8.54, payment_id: '1aba1bfh1d0dfae20261120', paid_date: null, sign_id: 'c' },
+      { amount: 2.65, payment_id: 'e2b98a6dc5bec51320261126', paid_date: null, sign_id: 'd' },
+      { amount: 27.84, payment_id: 'e2b98a6dc5bec51320261126b', paid_date: null, sign_id: 'e' },
+      { amount: 77.48, payment_id: 'd07b9b66c1af61a3a20261126', paid_date: null, sign_id: 'f' },
+      { amount: 2, payment_id: '97b57913b56c17c520261127', paid_date: null, sign_id: 'g' },
+      { amount: 14.87, payment_id: 8249068, paid_date: null, sign_id: 'paid-id' },
+      { amount: 10, payment_id: null, paid_date: '2026-11-20', sign_id: 'already-paid' },
+    ]),
+    961.71,
+  );
 
   assert.equal(
     sumPartnermaticSettledUnpaidCommission([

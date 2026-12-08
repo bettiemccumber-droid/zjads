@@ -32,12 +32,11 @@ import {
   parseRewardooRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
-import { fetchPartnerMaticOrders } from '../collectors/partnermatic.collector';
+import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
 import {
-  fetchPartnermaticPaymentSummary,
-  sumPartnermaticSettledUnpaidCommission,
-} from '../collectors/partnermatic-payments.util';
-import { fetchPartnermaticPaymentDetailsByValidationDate } from '../collectors/partnermatic-payment-details.util';
+  fetchPartnermaticPaymentDetailsByValidationDate,
+  sumPartnermaticInTransitWithoutWithdrawalId,
+} from '../collectors/partnermatic-payment-details.util';
 import { fetchUltrainfluencePaymentSummary } from '../collectors/ultrainfluence-payments.util';
 import { fetchUltrainfluencePaymentDetailsByValidationDate } from '../collectors/ultrainfluence-payment-details.util';
 import { fetchFamestaPaymentSummary } from '../collectors/famesta-payments.util';
@@ -735,29 +734,23 @@ export class CommissionPayoutService {
             type: '—',
           });
         }
-        paymentInProgressUsd = roundMoney(paymentInProgressUsd);
-      } catch {
-        /* 明细失败时保留 Summary 里已经拿到的在途 */
-      }
-      if (code === 'partnermatic') {
-        try {
-          const txRows = await fetchPartnerMaticOrders(token, rangeBegin, today);
-          const settledUnpaid = sumPartnermaticSettledUnpaidCommission(txRows);
-          const gap = roundMoney(settledUnpaid - paymentInProgressUsd);
-          if (gap > 0) {
-            paymentInProgressUsd = settledUnpaid;
+        if (code === 'partnermatic') {
+          const noWithdrawalId = sumPartnermaticInTransitWithoutWithdrawalId(detailRows);
+          if (noWithdrawalId > 0) {
+            paymentInProgressUsd += noWithdrawalId;
             payments.push({
               paymentId: '',
               paidDate: null,
               requestDate: today,
-              amountUsd: gap,
+              amountUsd: noWithdrawalId,
               status: 'In Progress',
-              type: 'Settled unpaid',
+              type: 'No payment id',
             });
           }
-        } catch {
-          /* 订单支付状态拉失败时，保留付款列表里已经得到的在途 */
         }
+        paymentInProgressUsd = roundMoney(paymentInProgressUsd);
+      } catch {
+        /* 明细失败时保留 Summary 里已经拿到的在途 */
       }
       const unpaidApproved = await this.resolveApprovedMinusPaidAvailable(
         account.id,

@@ -303,7 +303,7 @@ export async function signInRewardooPortal(
     (options.length === 0 ? rewardooPreferredSiteSlug(preferredSite) : null);
 
   if (site && !jar.get(TOKEN_COOKIE)) {
-    const entered = await axios.get(`${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`, {
+    const entered = await axios.get(`${ACCOUNT_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`, {
       timeout: 60000,
       maxRedirects: 0,
       validateStatus: () => true,
@@ -320,6 +320,14 @@ export async function signInRewardooPortal(
 }
 
 /**
+ * Payment 列表打在登录同一个域名上。www 上的同名地址不认这次登录会话。
+ * @param site 站点名
+ */
+export function rewardooWithdrawListUrl(site: string): string {
+  return `${ACCOUNT_ORIGIN}/${encodeURIComponent(site)}/creator/payments/get_withdraw_list`;
+}
+
+/**
  * 读取登录后的 Payment 列表，按页取完。
  * @param session 当次登录
  */
@@ -333,10 +341,9 @@ export async function fetchRewardooPortalPayments(
     paymentInProgressUsd: null,
     totalCommissionPaidUsd: null,
   };
-  const site = encodeURIComponent(session.site);
   for (let page = 1; page <= 20; page += 1) {
     const { data, status } = await axios.post(
-      `${APP_ORIGIN}/${site}/creator/payments/get_withdraw_list`,
+      rewardooWithdrawListUrl(session.site),
       { page, page_size: pageSize, order_field: '', order_seq: '' },
       {
         timeout: 60000,
@@ -352,7 +359,8 @@ export async function fetchRewardooPortalPayments(
     const body = asRecord(data);
     const code = body.code;
     if (status >= 300 || (code !== 0 && code !== '0')) {
-      throw new Error(String(body.msg || body.message || 'Rewardoo Payment 读取失败'));
+      const detail = String(body.msg || body.message || '').trim() || `HTTP ${status}`;
+      throw new Error(`Rewardoo Payment 读取失败：${detail}`);
     }
     const parsed = parseRewardooPortalPayload(body.data);
     if (page === 1) cards = parsed.cards;

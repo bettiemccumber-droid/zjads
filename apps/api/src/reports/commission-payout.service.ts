@@ -112,6 +112,15 @@ const SUPPORTED_PAYOUT_PLATFORMS = new Set<string>(COMMISSION_PAYOUT_PLATFORM_OR
 /** 全量打款缓存键（对齐 LB Payment Summary：默认不按月切） */
 export const COMMISSION_PAYOUT_LATEST_KEY = 'all';
 
+/**
+ * 付款日列表不返回这两笔 To be Paid。同步时只按单号补查。
+ * 接口一旦返回已付，就不会再算进在途。
+ */
+const OPEN_WITHDRAWAL_IDS: Record<'partnermatic' | 'linkhaitao', string[]> = {
+  partnermatic: ['8267853'],
+  linkhaitao: ['8267553'],
+};
+
 export interface CommissionPayoutPaymentLine {
   paymentId: string;
   paidDate: string | null;
@@ -761,7 +770,7 @@ export class CommissionPayoutService {
             paidIds,
             today,
             payments,
-            extraOpenIds: [],
+            extraOpenIds: OPEN_WITHDRAWAL_IDS.partnermatic,
             fetchSummaryByPaymentId: fetchPartnermaticPaymentSummaryByPaymentId,
             fetchDetailsByPaymentId: fetchPartnermaticPaymentDetailsByPaymentId,
           });
@@ -793,7 +802,7 @@ export class CommissionPayoutService {
           paidIds,
           today,
           payments,
-          extraOpenIds: listedOpenIds,
+          extraOpenIds: [...OPEN_WITHDRAWAL_IDS.linkhaitao, ...listedOpenIds],
           fetchSummaryByPaymentId: fetchLinkhaitaoPaymentSummaryByPaymentId,
           fetchDetailsByPaymentId: fetchLinkhaitaoPaymentDetailsByPaymentId,
         });

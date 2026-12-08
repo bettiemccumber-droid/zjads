@@ -422,6 +422,7 @@ export default function CommissionPayoutPage() {
                   <AccountSection
                     key={account.channelAccountId}
                     account={account}
+                    loginNamePlaceholder={platform === 'rewardoo' ? '邮箱' : '登录名'}
                     monthFilter={monthStr}
                     userId={isAdmin && scopeUserId ? String(scopeUserId) : undefined}
                     onLoginSaved={(saved) => {
@@ -521,6 +522,7 @@ function MetricTile(props: { label: string; value: string; emphasize?: boolean }
 
 function AccountSection(props: {
   account: AccountBlock;
+  loginNamePlaceholder?: string;
   monthFilter?: string;
   userId?: string;
   onLoginSaved: (saved: {
@@ -627,11 +629,16 @@ function AccountSection(props: {
             </div>
             <Input
               value={loginName}
-              placeholder="登录名"
+              placeholder={props.loginNamePlaceholder ?? '登录名'}
               autoComplete="off"
               style={{ width: 220 }}
               onChange={(event) => setLoginName(event.target.value)}
             />
+            {props.loginNamePlaceholder === '邮箱' ? (
+              <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginTop: 4 }}>
+                填邮箱。一个邮箱有多个站点时，按这个渠道的账号名进入。
+              </div>
+            ) : null}
           </div>
           <Input.Password
             value={loginPassword}

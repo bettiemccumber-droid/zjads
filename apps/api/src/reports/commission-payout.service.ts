@@ -53,6 +53,11 @@ import {
   signInPartnermaticPortal,
 } from './payout-portal/partnermatic-portal';
 import {
+  fetchRewardooPortalPayments,
+  isRewardooPortalOpen,
+  signInRewardooPortal,
+} from './payout-portal/rewardoo-portal';
+import {
   fetchLinkhaitaoCaptchaImage,
   fetchLinkhaitaoPortalCards,
   fetchLinkhaitaoPortalHistory,
@@ -433,14 +438,24 @@ export class CommissionPayoutService {
         let walletBlock: CommissionPayoutAccountBlock | null = null;
         let lastFail: CommissionPayoutAccountBlock | null = null;
 
-        for (const group of groups) {
-          const attempt = await this.buildRewardooAccountLatest(group.primary);
-          if (attempt.error) {
-            lastFail = attempt;
-            continue;
+        /**
+         * 保存了后台登录就读 Payment 页。失败时保留上次结果，不再改用 Token 汇总。
+         * 没保存登录的账号仍走 Token。
+         */
+        const portal = await this.readSavedRewardooPortal(groupAccounts);
+        if (portal) {
+          if (portal.error) lastFail = portal;
+          else walletBlock = portal;
+        } else {
+          for (const group of groups) {
+            const attempt = await this.buildRewardooAccountLatest(group.primary);
+            if (attempt.error) {
+              lastFail = attempt;
+              continue;
+            }
+            walletBlock = attempt;
+            break;
           }
-          walletBlock = attempt;
-          break;
         }
 
         const shared = walletBlock ?? lastFail;
@@ -525,6 +540,7 @@ export class CommissionPayoutService {
           code === 'rewardoo'
             ? [
                 'Rewardoo 按员工的账号分别同步。同一账号的多个 channel 共用这一次结果，不会写到其他员工。',
+                '保存了联盟后台登录的账号，按 Payment 页的提现单读取。没保存登录的仍用接口 Token。',
                 '之后打开页面将直接读库，无需再等。',
               ]
             : [
@@ -1123,7 +1139,88 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 拉取 Rewardoo Payments 列表，对齐后台 Payments（Paid Date / Request Date）。
+   * 这个账号组里只要有一个保存了联盟后台登录，就登录 Payment 页。
+   * 可提现用 Available to Withdraw，在途用 to be paid 那一行，已支付用有付款日的行。
+   * 不把佣金汇总差额补进在途。没有保存登录时返回 null，继续走 Token。
+   * 登录失败保留上次打款结果，不把在途写成 0。
+   */
+  private async readSavedRewardooPortal(
+    accounts: Array<{ id: number; displayName: string; affiliateAlias: string }>,
+  ): Promise<CommissionPayoutAccountBlock | null> {
+    let loginAccount: { id: number; displayName: string; affiliateAlias: string } | null = null;
+    let login: { username: string; passwordEnc: string } | null = null;
+    for (const account of accounts) {
+      const row = await this.prisma.commissionPayoutLogin.findUnique({
+        where: { channelAccountId: account.id },
+      });
+      if (!row?.username?.trim()) continue;
+      loginAccount = account;
+      login = row;
+      break;
+    }
+    if (!login || !loginAccount) return null;
+
+    try {
+      const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
+      if (!password) throw new Error('后台密码为空');
+      const session = await signInRewardooPortal(login.username, password, loginAccount.displayName);
+      const { lines, cards } = await fetchRewardooPortalPayments(session);
+      const payments: CommissionPayoutPaymentLine[] = lines.map((line) => ({
+        paymentId: line.paymentId,
+        paidDate: line.paidDate,
+        requestDate: line.requestDate,
+        amountUsd: line.amountUsd,
+        status: line.status,
+        type: line.type,
+      }));
+      const openSum = roundMoney(
+        lines.filter(isRewardooPortalOpen).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      const paidSum = roundMoney(
+        lines.filter((line) => line.paidDate).reduce((sum, line) => sum + line.amountUsd, 0),
+      );
+      return {
+        channelAccountId: loginAccount.id,
+        displayName: loginAccount.displayName,
+        affiliateAlias: loginAccount.affiliateAlias,
+        availableToWithdrawUsd: cards.availableToWithdrawUsd,
+        paymentInProgressUsd: cards.paymentInProgressUsd ?? openSum,
+        paidInMonthUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        paidInWindowUsd: cards.totalCommissionPaidUsd ?? paidSum,
+        payments,
+        orderSide: emptyOrderSide(),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const error = `Rewardoo 后台登录失败，在途保持上次结果：${message}`;
+      let previous = await this.previousPayoutBlock(loginAccount, 'rewardoo');
+      if (!previous) {
+        for (const account of accounts) {
+          previous = await this.previousPayoutBlock(account, 'rewardoo');
+          if (previous) break;
+        }
+      }
+      if (!previous) {
+        return {
+          channelAccountId: loginAccount.id,
+          displayName: loginAccount.displayName,
+          affiliateAlias: loginAccount.affiliateAlias,
+          availableToWithdrawUsd: null,
+          paymentInProgressUsd: 0,
+          paidInMonthUsd: 0,
+          paidInWindowUsd: 0,
+          payments: [],
+          orderSide: emptyOrderSide(),
+          error,
+        };
+      }
+      return { ...previous, error };
+    }
+  }
+
+  /**
+   * 没有保存后台登录时，用接口 Token 拉 Rewardoo Payments。
+   * 这一路的在途仍是佣金汇总，和 Payment 页的提现单可能对不上。
    */
   private async buildRewardooAccountLatest(account: {
     id: number;

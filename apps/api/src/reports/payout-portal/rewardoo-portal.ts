@@ -1,0 +1,492 @@
+import axios from 'axios';
+
+const LOGIN_URL = 'https://account.rewardoo.com/api';
+const APP_ORIGIN = 'https://www.rewardoo.com';
+/** 后台前端写进 Cookie、再放到 Authorization 上的名字。 */
+const TOKEN_COOKIE = 'monarch-admin-token';
+
+/**
+ * 登录后 Payment 列表的一行。
+ * 在途要有提现单号和申请日，Paid Date 不是日期。
+ */
+export interface RewardooPortalLine {
+  paymentId: string;
+  requestDate: string | null;
+  paidDate: string | null;
+  amountUsd: number;
+  status: string;
+  type: string;
+}
+
+/**
+ * Payment 页三张卡。0 是读到了 0，不是没读到。
+ */
+export interface RewardooPortalCards {
+  availableToWithdrawUsd: number | null;
+  paymentInProgressUsd: number | null;
+  totalCommissionPaidUsd: number | null;
+}
+
+/**
+ * 登录后要选的一个站点。slug 是网址最后一段，例如 storyunfolded。
+ */
+export interface RewardooPortalSiteOption {
+  slug: string;
+  label: string;
+}
+
+/**
+ * 一次登录能接着拉 Payment 列表的会话。用完即丢。
+ */
+export interface RewardooPortalSession {
+  token: string;
+  site: string;
+  cookie: string;
+}
+
+interface WithdrawPayload {
+  lines: RewardooPortalLine[];
+  cards: RewardooPortalCards;
+  count: number;
+}
+
+/**
+ * 有申请日、没有付款日的未付提现。
+ * @param line Payment 列表解析后的一行
+ */
+export function isRewardooPortalOpen(line: RewardooPortalLine): boolean {
+  if (!/^\d+$/.test(line.paymentId) || line.paymentId === '0') return false;
+  if (!line.requestDate || line.paidDate) return false;
+  if (!(line.amountUsd > 0)) return false;
+  const compact = line.status.replace(/[\s_-]/g, '').toLowerCase();
+  return compact === 'tobepaid' || compact === 'pending' || compact === 'inprogress';
+}
+
+const RESERVED_SITE_SLUGS = new Set([
+  'login',
+  'signup',
+  'privacy',
+  'terms',
+  'imprint',
+  'public',
+  'api',
+  'dashboard',
+  'app',
+  'creator',
+  'assets',
+  'forgot',
+  'pricing',
+  'why-rewardoo',
+  'index',
+  'home',
+]);
+
+/**
+ * 从登录跳转地址里取出站点名。路径是 /{site}/creator/...。
+ * @param raw redirect_url，可以是绝对地址或站内路径
+ */
+export function rewardooPortalSiteFromRedirect(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  let url: URL;
+  try {
+    url = new URL(text, APP_ORIGIN);
+  } catch {
+    return null;
+  }
+  const parts = url.pathname.split('/').filter(Boolean);
+  const creatorAt = parts.indexOf('creator');
+  if (creatorAt > 0) return decodeURIComponent(parts[creatorAt - 1] ?? '') || null;
+  return null;
+}
+
+/**
+ * 把 Payment 列表的 data 解析成打款行和三张卡。
+ * 只认 withdraws，不把佣金汇总塞进在途。
+ * @param data get_withdraw_list 的 data
+ */
+export function parseRewardooPortalPayload(data: unknown): WithdrawPayload {
+  const row = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  const user = row.user && typeof row.user === 'object' ? (row.user as Record<string, unknown>) : {};
+  const list = Array.isArray(row.withdraws) ? row.withdraws : [];
+  const lines: RewardooPortalLine[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const withdraw = item as Record<string, unknown>;
+    const paymentId = String(withdraw.id ?? withdraw.withdraw_id ?? '').trim();
+    if (!/^\d+$/.test(paymentId) || paymentId === '0') continue;
+    const requestDate = parsePortalDate(withdraw.created_date ?? withdraw.createdDate);
+    const paidDate = parsePortalDate(withdraw.updated_date ?? withdraw.updatedDate);
+    lines.push({
+      paymentId,
+      requestDate,
+      paidDate,
+      amountUsd: parsePortalMoney(withdraw.amount ?? withdraw.withdrawal_amount),
+      status: paidDate ? 'paid' : 'to be paid',
+      type: rewardooPaymentType(withdraw.atype ?? withdraw.payment_type),
+    });
+  }
+  return {
+    lines,
+    cards: {
+      availableToWithdrawUsd: parsePortalMoneyOrNull(user.balance),
+      paymentInProgressUsd: parsePortalMoneyOrNull(row.pendingWithdrawAmount),
+      totalCommissionPaidUsd: parsePortalMoneyOrNull(row.totalPaidAmount),
+    },
+    count: Number(row.count ?? lines.length) || lines.length,
+  };
+}
+
+/**
+ * 从选站点页面里取出全部站点。同一个邮箱可以有 storyunfolded 和 storyfolded。
+ * @param payload 页面 HTML 或接口 JSON
+ */
+export function parseRewardooPortalSiteOptions(payload: unknown): RewardooPortalSiteOption[] {
+  const found: RewardooPortalSiteOption[] = [];
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload ?? '');
+  const anchor = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = anchor.exec(text))) {
+    const slug = slugFromRewardooUrl(match[1] ?? '');
+    if (!slug) continue;
+    const label = (match[2] ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    found.push({ slug, label: label || slug });
+  }
+  const url = /https?:\/\/(?:www\.)?rewardoo\.com\/([a-z0-9][a-z0-9-]*)/gi;
+  while ((match = url.exec(text))) {
+    const slug = (match[1] ?? '').toLowerCase();
+    if (!slug || RESERVED_SITE_SLUGS.has(slug)) continue;
+    found.push({ slug, label: slug });
+  }
+  const deduped = new Map<string, RewardooPortalSiteOption>();
+  for (const item of found) {
+    const prev = deduped.get(item.slug);
+    if (!prev || prev.label === prev.slug) deduped.set(item.slug, item);
+  }
+  return [...deduped.values()];
+}
+
+/**
+ * 多个站点时按渠道账号名精确选。storyunfolded 不会选成 storyunfolded-8058113。
+ * 只有一个站点时直接用它。
+ * @param options 选站点页上的站点
+ * @param preferredRaw 渠道账号名
+ */
+export function pickRewardooPortalSite(
+  options: RewardooPortalSiteOption[],
+  preferredRaw: string,
+): string | null {
+  const preferred = preferredRaw.trim().toLowerCase();
+  const unique = new Map<string, RewardooPortalSiteOption>();
+  for (const item of options) {
+    const slug = item.slug.trim().toLowerCase();
+    if (!slug || RESERVED_SITE_SLUGS.has(slug)) continue;
+    if (!unique.has(slug)) unique.set(slug, { slug, label: item.label });
+  }
+  const list = [...unique.values()];
+  if (!list.length) return null;
+  if (preferred) {
+    const exact = list.find((item) => {
+      const label = item.label.trim().toLowerCase().replace(/\s*\(.*$/, '').trim();
+      return item.slug === preferred || label === preferred;
+    });
+    if (exact) return exact.slug;
+  }
+  if (list.length === 1) return list[0]?.slug ?? null;
+  return null;
+}
+
+/**
+ * 用联盟后台邮箱和密码登录。邮箱下有多个站点时，按渠道账号名选择后再进 Payment。
+ * 调用方用完即丢，不把密码写进订单采集。
+ * @param account 后台登录邮箱
+ * @param password 后台密码
+ * @param preferredSite 渠道账号名，用来在选站点页里对应
+ */
+export async function signInRewardooPortal(
+  account: string,
+  password: string,
+  preferredSite: string,
+): Promise<RewardooPortalSession> {
+  const email = account.trim();
+  if (!email.includes('@')) {
+    throw new Error('登录名要填邮箱。站点按渠道账号名选择，不要把站点名填在登录名里');
+  }
+  const jar = new Map<string, string>();
+  const { data, headers } = await axios.post(
+    LOGIN_URL,
+    new URLSearchParams({
+      act: 'login',
+      email: account.trim(),
+      password,
+    }),
+    {
+      timeout: 60000,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+    },
+  );
+  absorbCookies(jar, headers);
+  const body = asRecord(data);
+  const code = body.code;
+  if (code !== 0 && code !== '0') {
+    throw new Error(String(body.msg || body.message || 'Rewardoo 登录失败'));
+  }
+
+  const redirects: string[] = [];
+  let redirect = String(body.redirect_url ?? '').trim();
+  if (redirect) redirects.push(redirect);
+  let token = jar.get(TOKEN_COOKIE) || tokenFromBody(body) || tokenFromUrl(redirect);
+  const pages = [pageText(data)];
+  for (let hop = 0; hop < 3 && redirect && isRewardooUrl(redirect); hop += 1) {
+    const next = await axios.get(new URL(redirect, APP_ORIGIN).toString(), {
+      timeout: 60000,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      headers: { Cookie: cookieHeader(jar), Accept: 'text/html,application/json' },
+    });
+    absorbCookies(jar, next.headers);
+    pages.push(pageText(next.data));
+    token = jar.get(TOKEN_COOKIE) || token || tokenFromBody(asRecord(next.data)) || tokenFromUrl(redirect);
+    const location = String(next.headers.location ?? '').trim();
+    token = token || tokenFromUrl(location);
+    if (location) redirects.push(location);
+    redirect = location;
+  }
+
+  const options = pages.flatMap((page) => parseRewardooPortalSiteOptions(page));
+  const picked = pickRewardooPortalSite(options, preferredSite);
+  if (!picked && options.length > 1) {
+    const names = [...new Set(options.map((item) => item.slug))].join('、');
+    throw new Error(`这个邮箱有多个站点（${names}），没有和账号名「${preferredSite.trim()}」一致的`);
+  }
+  const directSite = redirects.map((item) => rewardooPortalSiteFromRedirect(item)).find((item) => item) ?? null;
+  const site = picked || directSite || (options.length === 1 ? options[0]?.slug ?? null : null);
+
+  if (site && !jar.get(TOKEN_COOKIE)) {
+    const entered = await axios.get(`${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`, {
+      timeout: 60000,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      headers: { Cookie: cookieHeader(jar), Accept: 'text/html,application/json' },
+    });
+    absorbCookies(jar, entered.headers);
+    token = jar.get(TOKEN_COOKIE) || token || tokenFromUrl(String(entered.headers.location ?? ''));
+  }
+
+  token = decodeCookie(token);
+  if (!site) throw new Error('登录后要选择站点，但没有读到站点列表');
+  if (!token && !cookieHeader(jar)) throw new Error('Rewardoo 登录没有返回 token');
+  return { token, site, cookie: cookieHeader(jar) };
+}
+
+/**
+ * 读取登录后的 Payment 列表，按页取完。
+ * @param session 当次登录
+ */
+export async function fetchRewardooPortalPayments(
+  session: RewardooPortalSession,
+): Promise<{ lines: RewardooPortalLine[]; cards: RewardooPortalCards }> {
+  const pageSize = 100;
+  const lines: RewardooPortalLine[] = [];
+  let cards: RewardooPortalCards = {
+    availableToWithdrawUsd: null,
+    paymentInProgressUsd: null,
+    totalCommissionPaidUsd: null,
+  };
+  const site = encodeURIComponent(session.site);
+  for (let page = 1; page <= 20; page += 1) {
+    const { data, status } = await axios.post(
+      `${APP_ORIGIN}/${site}/creator/payments/get_withdraw_list`,
+      { page, page_size: pageSize, order_field: '', order_seq: '' },
+      {
+        timeout: 60000,
+        validateStatus: () => true,
+        headers: {
+          ...(session.token ? { Authorization: session.token } : {}),
+          Cookie: session.cookie || `${TOKEN_COOKIE}=${encodeURIComponent(session.token)}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+      },
+    );
+    const body = asRecord(data);
+    const code = body.code;
+    if (status >= 300 || (code !== 0 && code !== '0')) {
+      throw new Error(String(body.msg || body.message || 'Rewardoo Payment 读取失败'));
+    }
+    const parsed = parseRewardooPortalPayload(body.data);
+    if (page === 1) cards = parsed.cards;
+    lines.push(...parsed.lines);
+    if (parsed.lines.length === 0 || lines.length >= parsed.count) break;
+  }
+  return { lines, cards };
+}
+
+/**
+ * @param value 支付方式编号。10 PayPal，11 Payoneer，12 Airwallex，其余是电汇。
+ */
+function rewardooPaymentType(value: unknown): string {
+  const code = String(value ?? '').trim();
+  if (code === '10') return 'PayPal';
+  if (code === '11') return 'Payoneer';
+  if (code === '12') return 'Airwallex';
+  if (code && !/^\d+$/.test(code)) return code;
+  return 'Bank Wire';
+}
+
+/**
+ * @param value 页面金额，可以带美元符号和千分位
+ */
+function parsePortalMoney(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value * 100) / 100;
+  const text = String(value ?? '').replace(/[$,\s]/g, '');
+  const amount = Number(text);
+  return Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
+}
+
+/**
+ * @param value 缺失时返回 null，读到 0 仍返回 0
+ */
+function parsePortalMoneyOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  return parsePortalMoney(value);
+}
+
+/**
+ * 收成 YYYY-MM-DD。to be paid、横线、空都不是付款日。
+ * @param value 页面上的日期格子
+ */
+function parsePortalDate(value: unknown): string | null {
+  const text = String(value ?? '').trim();
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : null;
+}
+
+/**
+ * @param raw 站点网址或站内路径
+ */
+function slugFromRewardooUrl(raw: string): string | null {
+  const text = raw.trim();
+  if (!text || text.startsWith('javascript:')) return null;
+  let url: URL;
+  try {
+    url = new URL(text, APP_ORIGIN);
+  } catch {
+    return null;
+  }
+  if (url.hostname !== 'rewardoo.com' && !url.hostname.endsWith('.rewardoo.com')) return null;
+  const fromCreator = rewardooPortalSiteFromRedirect(url.toString());
+  if (fromCreator) return fromCreator.toLowerCase();
+  const first = decodeURIComponent(url.pathname.split('/').filter(Boolean)[0] ?? '').toLowerCase();
+  if (!first || RESERVED_SITE_SLUGS.has(first) || !/^[a-z0-9][a-z0-9-]*$/.test(first)) return null;
+  return first;
+}
+
+/**
+ * @param data 页面或 JSON
+ */
+function pageText(data: unknown): string {
+  if (typeof data === 'string') return data;
+  try {
+    return JSON.stringify(data ?? '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * @param data axios 的 data。登录接口有时用 text/html 返回 JSON。
+ */
+function asRecord(data: unknown): Record<string, unknown> {
+  if (typeof data === 'string') {
+    try {
+      const parsed = JSON.parse(data) as unknown;
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+    return {};
+  }
+  if (data && typeof data === 'object') return data as Record<string, unknown>;
+  return {};
+}
+
+/**
+ * @param body 登录 JSON
+ */
+function tokenFromBody(body: Record<string, unknown>): string {
+  const nested = body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
+  const candidates = [body.token, body.auth_token, nested.token, nested.auth_token];
+  for (const item of candidates) {
+    const text = String(item ?? '').trim();
+    if (text && text !== 'undefined') return text;
+  }
+  return '';
+}
+
+/**
+ * 只跟随 Rewardoo 自己的跳转。
+ * @param raw 登录返回的地址
+ */
+function isRewardooUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw, APP_ORIGIN);
+    return url.protocol === 'https:' && (url.hostname === 'rewardoo.com' || url.hostname.endsWith('.rewardoo.com'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param raw 跳转地址上可能带着 token
+ */
+function tokenFromUrl(raw: string): string {
+  if (!raw.trim()) return '';
+  try {
+    const url = new URL(raw, APP_ORIGIN);
+    return (url.searchParams.get('token') || url.searchParams.get('auth_token') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * @param headers 响应头
+ */
+function absorbCookies(jar: Map<string, string>, headers: { 'set-cookie'?: unknown }): void {
+  const raw = headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const line of list) {
+    const part = String(line).split(';')[0] ?? '';
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (name) jar.set(name, value);
+  }
+}
+
+/**
+ * @param jar 当次登录收集到的 cookie
+ */
+function cookieHeader(jar: Map<string, string>): string {
+  return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+/**
+ * @param value Cookie 里可能是编码过的
+ */
+function decodeCookie(value: string): string {
+  const text = value.trim().replace(/^"|"$/g, '');
+  if (!text) return '';
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}

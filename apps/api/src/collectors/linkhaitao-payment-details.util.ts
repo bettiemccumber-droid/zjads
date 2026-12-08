@@ -30,6 +30,19 @@ export async function fetchLinkhaitaoPaymentDetailsByPaidDate(
 }
 
 /**
+ * 按提现单号拉明细。没有付款日的在途单用这个，不传付款日。
+ * @see https://www.linkhaitao.com/apis-v2/payment_detail_api/84
+ */
+export async function fetchLinkhaitaoPaymentDetailsByPaymentId(
+  token: string,
+  paymentId: string,
+): Promise<LinkhaitaoPaymentDetailRow[]> {
+  const id = paymentId.trim();
+  if (!id) return [];
+  return fetchNetworkV2PaymentDetailAll(LH_CONFIG, token, { paymentId: id });
+}
+
+/**
  * 按校验批准日拉取明细（含未打款行，用于应收）
  */
 export async function fetchLinkhaitaoPaymentDetailsByValidationDate(

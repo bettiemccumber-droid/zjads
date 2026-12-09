@@ -9,21 +9,27 @@ export interface SettlementYearlyExportPayload extends SettlementMonthlyExportPa
     bookCommissionUsd: number;
     rejectedCommissionUsd: number;
     receivableCommissionUsd: number;
+    actualCommissionUsd: number;
     distributableProfitUsd: number;
   }>;
 }
 
 /**
- * 导出年度结算报表（月度趋势 + 整年广告费/佣金矩阵）
+ * 导出年度结算报表（年度收支 + 整年广告费/佣金矩阵）
  */
 export function exportSettlementYearlyExcel(data: SettlementYearlyExportPayload): void {
+  const rate = data.usdCnyRate;
+  const cny = (usd: number) => Math.round(usd * rate * 100) / 100;
   const trendRows = data.monthlyRows.map((r) => ({
     月份: r.month,
     '广告费(USD)': r.adSpendUsd,
+    '广告费(CNY)': cny(r.adSpendUsd),
     '账面佣金(USD)': r.bookCommissionUsd,
     '失效佣金(USD)': r.rejectedCommissionUsd,
     '应收佣金(USD)': r.receivableCommissionUsd,
-    '可分配利润(USD)': r.distributableProfitUsd,
+    '实收佣金(USD)': r.actualCommissionUsd,
+    '实收佣金(CNY)': cny(r.actualCommissionUsd),
+    '可分配利润(CNY)': cny(r.actualCommissionUsd - r.adSpendUsd),
   }));
 
   const adRows = data.adSpendRows.map((r) => ({
@@ -45,7 +51,7 @@ export function exportSettlementYearlyExcel(data: SettlementYearlyExportPayload)
   ]);
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(trendRows), '月度趋势');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(trendRows), '年度收支');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(adRows), '广告费');
   XLSX.utils.book_append_sheet(
     wb,

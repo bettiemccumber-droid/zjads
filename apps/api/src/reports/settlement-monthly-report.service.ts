@@ -96,6 +96,9 @@ export interface SettlementYearlyMonthRow {
   bookCommissionUsd: number;
   rejectedCommissionUsd: number;
   receivableCommissionUsd: number;
+  /** 实收佣金：按打款日从佣金打款缓存汇总 */
+  actualCommissionUsd: number;
+  /** 可分配利润：实收佣金 − 广告费 */
   distributableProfitUsd: number;
 }
 
@@ -260,9 +263,9 @@ export class SettlementMonthlyReportService {
     const actualTotal = actualRow?.totalUsd ?? 0;
 
     const notes: string[] = [
-      '月度行：账面/失效按 orderDate 所在月；应收按提现申请日从佣金打款缓存计算，已支付的仍留在申请日。',
-      '年度合计与下方佣金矩阵为整年口径，与月度行之和一致。',
-      '实收按付款日从佣金打款缓存计算。',
+      '月度行：账面/失效按 orderDate 所在月；应收按提现申请日、实收按付款日，都从佣金打款缓存计算。',
+      '可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。',
+      '同一天已有 Google Ads API 花费时，不再重复计入 Sheet。',
     ];
 
     return {
@@ -513,16 +516,19 @@ export class SettlementMonthlyReportService {
     const bookByMonth = emptyBucket();
     const rejectedByMonth = emptyBucket();
     const recvByMonth = emptyBucket();
+    const actualByMonth = emptyBucket();
 
     if (ownerIds.length) {
       const dateFilter = buildOrderDateRangeFilter(startDate, endDate);
-      const adDaily = await this.prisma.adCampaignDaily.findMany({
-        where: {
-          ownerUserId: { in: ownerIds },
-          ...(dateFilter ? { date: dateFilter } : {}),
-        },
-        select: { date: true, cost: true },
-      });
+      const adDaily = preferGoogleAdsApiDailyRows(
+        await this.prisma.adCampaignDaily.findMany({
+          where: {
+            ownerUserId: { in: ownerIds },
+            ...(dateFilter ? { date: dateFilter } : {}),
+          },
+          select: { date: true, cost: true, customerId: true, source: true },
+        }),
+      );
       for (const row of adDaily) {
         const key = utcMonthKey(row.date);
         if (key.startsWith(`${year}-`)) {
@@ -560,14 +566,20 @@ export class SettlementMonthlyReportService {
 
         const halvesByMonth = await this.payoutSnapshots.readHalvesForOwners(ownerIds, monthKeys);
         for (const month of monthKeys) {
-          const recv = halvesByMonth.get(month)?.receivable ?? {};
-          let sum = 0;
+          const halves = halvesByMonth.get(month);
+          const recv = halves?.receivable ?? {};
+          const actual = halves?.actual ?? {};
+          let recvSum = 0;
+          let actualSum = 0;
           for (const account of accounts) {
-            const half = recv[String(account.id)];
-            if (!half) continue;
-            sum += half.usdH1 + half.usdH2;
+            const accountKey = String(account.id);
+            const recvHalf = recv[accountKey];
+            const actualHalf = actual[accountKey];
+            if (recvHalf) recvSum += recvHalf.usdH1 + recvHalf.usdH2;
+            if (actualHalf) actualSum += actualHalf.usdH1 + actualHalf.usdH2;
           }
-          recvByMonth[month] = sum;
+          recvByMonth[month] = recvSum;
+          actualByMonth[month] = actualSum;
         }
       }
     }
@@ -577,13 +589,15 @@ export class SettlementMonthlyReportService {
       const bookCommissionUsd = roundMoney(bookByMonth[month] ?? 0);
       const rejectedCommissionUsd = roundMoney(rejectedByMonth[month] ?? 0);
       const receivableCommissionUsd = roundMoney(recvByMonth[month] ?? 0);
+      const actualCommissionUsd = roundMoney(actualByMonth[month] ?? 0);
       return {
         month,
         adSpendUsd,
         bookCommissionUsd,
         rejectedCommissionUsd,
         receivableCommissionUsd,
-        distributableProfitUsd: roundMoney(bookCommissionUsd - adSpendUsd),
+        actualCommissionUsd,
+        distributableProfitUsd: roundMoney(actualCommissionUsd - adSpendUsd),
       };
     });
   }
@@ -597,6 +611,7 @@ export class SettlementMonthlyReportService {
       bookCommissionUsd: sum((r) => r.bookCommissionUsd),
       rejectedCommissionUsd: sum((r) => r.rejectedCommissionUsd),
       receivableCommissionUsd: sum((r) => r.receivableCommissionUsd),
+      actualCommissionUsd: sum((r) => r.actualCommissionUsd),
       distributableProfitUsd: sum((r) => r.distributableProfitUsd),
     };
   }

@@ -16,6 +16,33 @@ export function normalizeGoogleCustomerId(customerId: string): string {
 }
 
 /**
+ * 同一 Google 子账号只保留一条。
+ * `6796746178` 与 `679-674-6178` 视为同一个号，保留首次出现的写法。
+ */
+export function uniqueGoogleCustomerIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const value = (raw || '').trim();
+    if (!value) continue;
+    const key = normalizeGoogleCustomerId(value) || value;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+/**
+ * 列表里是否已有这个 Google 子账号（忽略横杠）。
+ */
+export function listHasGoogleCustomerId(ids: readonly string[], customerId: string): boolean {
+  const key = normalizeGoogleCustomerId(customerId) || customerId.trim();
+  if (!key) return false;
+  return ids.some((id) => (normalizeGoogleCustomerId(id) || id.trim()) === key);
+}
+
+/**
  * 查询时同时匹配纯数字与 xxx-xxx-xxxx，避免漏掉另一写法。
  */
 export function expandGoogleCustomerIdVariants(ids: string[]): string[] {

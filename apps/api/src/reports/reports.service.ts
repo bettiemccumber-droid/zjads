@@ -27,7 +27,11 @@ import { resolveCampaignGroupKey } from '../common/campaign-group.util';
 import { suggestOperation } from '../common/operation-suggest.util';
 import { AuthUser, resolveOwnerUserId } from '../common/ownership.util';
 import { buildOrderDateRangeFilter } from '../common/order-date-range.util';
-import { preferGoogleAdsApiDailyRows } from '../common/ad-campaign-daily-source.util';
+import {
+  listHasGoogleCustomerId,
+  preferGoogleAdsApiDailyRows,
+  uniqueGoogleCustomerIds,
+} from '../common/ad-campaign-daily-source.util';
 import { formatCalendarDateUtc } from '../common/affiliate-order-date.util';
 import { isLbClickPseudoMerchant } from '../collectors/linkbux-clicks';
 import { isRwClickPseudoMerchant } from '../collectors/rewardoo-clicks';
@@ -414,7 +418,7 @@ export class ReportsService {
 
       const row = map.get(key)!;
       const dateStr = ad.date.toISOString().slice(0, 10);
-      if (ad.customerId && !row.linkedCustomerIds.includes(ad.customerId)) {
+      if (ad.customerId && !listHasGoogleCustomerId(row.linkedCustomerIds, ad.customerId)) {
         row.linkedCustomerIds.push(ad.customerId);
       }
       if (!row.latestStatusDate || dateStr >= row.latestStatusDate) {
@@ -488,7 +492,7 @@ export class ReportsService {
           campaignStatus: r.campaignStatus,
           affiliateAlias: r.affiliateAlias,
           merchantId: r.merchantId,
-          linkedCustomerIds: r.linkedCustomerIds,
+          linkedCustomerIds: uniqueGoogleCustomerIds(r.linkedCustomerIds),
           dailyBudget: r.dailyBudget,
           impressions: r.impressions,
           clicks,

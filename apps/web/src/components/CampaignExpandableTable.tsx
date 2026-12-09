@@ -24,6 +24,23 @@ const OPTIONAL_COLUMN_LABELS: Record<OptionalColumnKey, string> = {
   cpc: 'CPC',
 };
 
+/**
+ * 同一 Google 子账号的纯数字与 xxx-xxx-xxxx 只计一次。
+ */
+function uniqueLinkedCustomerIds(ids: string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids ?? []) {
+    const value = raw.trim();
+    if (!value) continue;
+    const key = value.replace(/\D/g, '') || value;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
 /** 次要指标默认隐藏，需要时在「列设置」打开 */
 const DEFAULT_OPTIONAL_COLUMNS: Record<OptionalColumnKey, boolean> = {
   impressions: false,
@@ -759,7 +776,7 @@ export default function CampaignExpandableTable({
         sorter: (a, b) => a.campaignName.localeCompare(b.campaignName),
         sortDirections: SORT_DIRS,
         render: (name: string, r) => {
-          const linked = r.linkedCustomerIds?.filter(Boolean) ?? [];
+          const linked = uniqueLinkedCustomerIds(r.linkedCustomerIds);
           const multiAccount = linked.length > 1;
           const enabled = isEnabledCampaignStatus(r.campaignStatus ?? '');
           return (

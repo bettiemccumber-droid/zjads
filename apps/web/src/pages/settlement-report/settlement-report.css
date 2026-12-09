@@ -644,89 +644,176 @@
   background: #fafafa;
 }
 
-.settlement-report-classic .sr-year-kpis {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(140px, 1fr));
-  gap: 10px;
-  padding: 12px 14px 4px;
+.sr-year-page {
+  margin-top: 4px;
 }
 
-.settlement-report-classic .sr-year-kpi {
+.sr-year-card {
   background: #fff;
-  border: 1px solid #e8e8e8;
-  border-radius: 6px;
-  padding: 10px 12px;
-  min-width: 0;
+  border: 1px solid #e6ebf0;
+  border-radius: 8px;
+  overflow: hidden;
 }
 
-.settlement-report-classic .sr-year-kpi-label {
+.sr-year-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 18px 0;
+}
+
+.sr-year-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.88);
+}
+
+.sr-year-note {
+  margin: 8px 18px 0;
   font-size: 12px;
+  line-height: 1.5;
   color: rgba(0, 0, 0, 0.45);
 }
 
-.settlement-report-classic .sr-year-kpi-value {
-  margin-top: 4px;
-  font-size: 18px;
-  font-weight: 650;
+.sr-year-kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 18px 6px;
+}
+
+.sr-year-kpi {
+  min-width: 0;
+  padding: 12px 14px;
+  background: #fbfcfd;
+  border: 1px solid #eef1f4;
+  border-radius: 8px;
+}
+
+.sr-year-kpi.is-pos {
+  background: #f4fbf6;
+  border-color: #d9f0e1;
+}
+
+.sr-year-kpi.is-neg {
+  background: #fff7f7;
+  border-color: #f6d6d8;
+}
+
+.sr-year-kpi-label {
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+.sr-year-kpi-value {
+  margin-top: 6px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
-  line-height: 1.3;
   word-break: break-all;
 }
 
-.settlement-report-classic table.sr-year-table th {
-  white-space: nowrap;
+.sr-year-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
 }
 
-.settlement-report-classic table.sr-year-table td {
+.sr-year-page table.sr-year-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.sr-year-page table.sr-year-table th,
+.sr-year-page table.sr-year-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid #f0f2f5;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
-.settlement-report-classic table.sr-year-table td.sr-year-month {
+.sr-year-page table.sr-year-table th {
+  background: #f7f9fb;
+  color: rgba(0, 0, 0, 0.55);
+  font-weight: 600;
+  text-align: right;
+}
+
+.sr-year-page table.sr-year-table th:first-child,
+.sr-year-page table.sr-year-table td.sr-year-month,
+.sr-year-page table.sr-year-table tfoot td:first-child {
   text-align: left;
+  color: rgba(0, 0, 0, 0.88);
   font-weight: 600;
 }
 
-.settlement-report-classic table.sr-year-table tr.sr-year-total td {
-  background: #f6ffed;
-  font-weight: 650;
+.sr-year-page table.sr-year-table tbody tr:hover td {
+  background: #fafbfc;
 }
 
-.settlement-report-classic .sr-year-cost {
-  color: #cf1322;
+.sr-year-page table.sr-year-table tr.sr-year-total td {
+  background: #f4fbf4;
+  font-weight: 600;
+  border-bottom: none;
 }
 
-.settlement-report-classic .sr-year-book {
-  color: #1677ff;
+.sr-year-page .sr-year-cost {
+  color: #e15b64;
 }
 
-.settlement-report-classic .sr-year-in {
-  color: #389e0d;
+.sr-year-page .sr-year-book {
+  color: #3b7ddd;
 }
 
-.settlement-report-classic .sr-year-zero {
-  color: rgba(0, 0, 0, 0.35);
+.sr-year-page .sr-year-in {
+  color: #2f9e62;
 }
 
-.settlement-report-classic .sr-year-trend {
+.sr-year-page .sr-year-zero {
+  color: #c0c4cc;
+}
+
+.sr-year-page .sr-year-profit-pos {
+  color: #2f9e62;
+  font-weight: 600;
+}
+
+.sr-year-page .sr-year-profit-neg {
+  color: #e15b64;
+  font-weight: 600;
+}
+
+.sr-year-page .sr-year-trend {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
 }
 
-.settlement-report-classic .sr-year-trend-up {
-  color: #cf1322;
+.sr-year-page .sr-year-trend-up {
+  color: #e15b64;
   font-size: 11px;
 }
 
-.settlement-report-classic .sr-year-trend-down {
-  color: #389e0d;
+.sr-year-page .sr-year-trend-down {
+  color: #2f9e62;
   font-size: 11px;
+}
+
+.sr-year-foot {
+  margin: 0;
+  padding: 10px 18px 14px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: rgba(0, 0, 0, 0.45);
 }
 
 @media (max-width: 1100px) {
-  .settlement-report-classic .sr-year-kpis {
+  .sr-year-kpis {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

@@ -1,16 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Button,
-  DatePicker,
-  Empty,
-  Select,
-  Space,
-  Spin,
-  Table,
-  Typography,
-  message,
-} from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, DatePicker, Empty, Select, Space, Spin, message } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { ArrowDownOutlined, ArrowUpOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -105,7 +94,7 @@ function profitUsd(row: SettlementYearlyMonthRow) {
 
 function toneClass(value: number, tone: 'cost' | 'book' | 'in' | 'profit') {
   if (Math.abs(value) < 0.005) return 'sr-year-zero';
-  if (tone === 'profit') return value < 0 ? 'sr-profit-negative' : 'sr-profit-positive';
+  if (tone === 'profit') return value < 0 ? 'sr-year-profit-neg' : 'sr-year-profit-pos';
   if (tone === 'cost') return 'sr-year-cost';
   if (tone === 'book') return 'sr-year-book';
   return 'sr-year-in';
@@ -156,60 +145,6 @@ export default function SettlementReportYearlyPanel({
     void loadReport();
   }, [loadReport]);
 
-  const adColumns: ColumnsType<SettlementMonthlyAdSpendRow> = [
-    { title: 'MCC / 数据源', dataIndex: 'mccLabel', key: 'mccLabel' },
-    { title: '币种', dataIndex: 'currency', key: 'currency', width: 80 },
-    {
-      title: '年度广告费 (USD)',
-      dataIndex: 'spendUsd',
-      key: 'spendUsd',
-      align: 'right',
-      render: moneyUsd,
-    },
-  ];
-
-  const matrixColumns: ColumnsType<SettlementMonthlyMatrixRow> = useMemo(() => {
-    const cols = report?.columns ?? [];
-    const rate = report?.usdCnyRate ?? 6.7;
-    const dynamic: ColumnsType<SettlementMonthlyMatrixRow> = cols.map((c) => ({
-      title: (
-        <span title={`${c.platformName} (${c.platformCode})`}>
-          {c.label}
-          <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11 }}>
-            USD / CNY
-          </Typography.Text>
-        </span>
-      ),
-      key: c.key,
-      align: 'right' as const,
-      width: 120,
-      render: (_: unknown, row: SettlementMonthlyMatrixRow) => {
-        const usd = row.values[c.key] ?? 0;
-        return (
-          <div>
-            <div>{moneyUsd(usd)}</div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {moneyCny(usd, rate)}
-            </Typography.Text>
-          </div>
-        );
-      },
-    }));
-    return [
-      { title: '项目', dataIndex: 'label', key: 'label', fixed: 'left', width: 200 },
-      ...dynamic,
-      {
-        title: '合计 (USD)',
-        dataIndex: 'totalUsd',
-        key: 'totalUsd',
-        fixed: 'right',
-        width: 110,
-        align: 'right',
-        render: (v: number) => <Typography.Text strong>{moneyUsd(v)}</Typography.Text>,
-      },
-    ];
-  }, [report?.columns, report?.usdCnyRate]);
-
   const handleExport = () => {
     if (!report) return;
     exportSettlementYearlyExcel({
@@ -254,43 +189,36 @@ export default function SettlementReportYearlyPanel({
     <span className={toneClass(value, tone)}>{asCny ? moneyCnyAmount(value) : moneyUsd(value)}</span>
   );
 
-  return (
-    <div className="settlement-report-classic">
-      <div className="sr-toolbar">
-        <Space wrap>
-          <DatePicker picker="year" value={year} onChange={(v) => v && setYear(v)} allowClear={false} />
-          {isAdmin && (
-            <Select
-              style={{ minWidth: 200 }}
-              placeholder="数据范围"
-              value={scopeUserId ?? 'company'}
-              onChange={(v) => onScopeChange(v === 'company' ? null : (v as number))}
-              options={[
-                { value: 'company', label: '全公司' },
-                ...employees.map((e) => ({ value: e.id, label: e.username })),
-              ]}
-            />
-          )}
-          <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
-            刷新
-          </Button>
-          <Button type="primary" icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
-            导出 Excel
-          </Button>
-        </Space>
-        {report && (
-          <div className="sr-meta-row">
-            <div className={report.usdCnyRateLive === false ? 'sr-rate-bar sr-rate-bar-fallback' : 'sr-rate-bar sr-rate-bar-live'}>
-              {report.rateNote}
-            </div>
-          </div>
-        )}
-      </div>
+  const profitCardClass = yearProfitCny < -0.005 ? 'is-neg' : yearProfitCny > 0.005 ? 'is-pos' : '';
 
-      <div className="sr-section">
-        <div className="sr-section-head">
-          <h3>年度收支</h3>
+  return (
+    <div className="sr-year-page">
+      <div className="sr-year-card">
+        <div className="sr-year-head">
+          <h2>年度收支</h2>
+          <Space wrap>
+            <DatePicker picker="year" value={year} onChange={(v) => v && setYear(v)} allowClear={false} />
+            {isAdmin && (
+              <Select
+                style={{ minWidth: 160 }}
+                placeholder="数据范围"
+                value={scopeUserId ?? 'company'}
+                onChange={(v) => onScopeChange(v === 'company' ? null : (v as number))}
+                options={[
+                  { value: 'company', label: '全公司' },
+                  ...employees.map((e) => ({ value: e.id, label: e.username })),
+                ]}
+              />
+            )}
+            <Button icon={<ReloadOutlined />} onClick={() => void loadReport(true)} loading={loading}>
+              刷新
+            </Button>
+            <Button type="primary" icon={<DownloadOutlined />} onClick={handleExport} disabled={!report}>
+              导出 Excel
+            </Button>
+          </Space>
         </div>
+        {report && <p className="sr-year-note">{report.rateNote}</p>}
         <Spin spinning={loading}>
           {yearTotal && (
             <div className="sr-year-kpis">
@@ -324,7 +252,7 @@ export default function SettlementReportYearlyPanel({
                   {moneyCny(yearTotal.actualCommissionUsd, rate)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className={`sr-year-kpi ${profitCardClass}`}>
                 <div className="sr-year-kpi-label">可分配利润 (¥)</div>
                 <div className={`sr-year-kpi-value ${toneClass(yearProfitCny, 'profit')}`}>
                   {moneyCnyAmount(yearProfitCny)}
@@ -332,8 +260,8 @@ export default function SettlementReportYearlyPanel({
               </div>
             </div>
           )}
-          <div className="sr-table-wrap">
-            <table className="sr-table sr-year-table">
+          <div className="sr-year-table-wrap">
+            <table className="sr-year-table">
               <thead>
                 <tr>
                   <th>月份</th>
@@ -390,55 +318,10 @@ export default function SettlementReportYearlyPanel({
               )}
             </table>
           </div>
-          <p className="sr-tip">
-            可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。广告费旁的箭头相对上月：花费上升为红，下降为绿。
-            {report?.notes.length ? ` ${report.notes.join(' ')}` : ''}
+          <p className="sr-year-foot">
+            可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。广告费箭头相对上月，花费上升为红，下降为绿。
           </p>
         </Spin>
-      </div>
-
-      <div className="sr-section">
-        <div className="sr-section-head">
-          <h3>广告费（MCC · 年度）</h3>
-        </div>
-        <Table
-          rowKey={(r) => r.mccLabel}
-          size="small"
-          loading={loading}
-          columns={adColumns}
-          dataSource={report?.adSpendRows ?? []}
-          pagination={false}
-          locale={{ emptyText: <Empty description="暂无广告数据源或当年无花费" /> }}
-          summary={() =>
-            report ? (
-              <Table.Summary.Row style={{ background: '#f6ffed' }}>
-                <Table.Summary.Cell index={0}>
-                  <Typography.Text strong>合计</Typography.Text>
-                </Table.Summary.Cell>
-                <Table.Summary.Cell index={1} />
-                <Table.Summary.Cell index={2} align="right">
-                  <Typography.Text strong>{moneyUsd(report.adSpendTotalUsd)}</Typography.Text>
-                </Table.Summary.Cell>
-              </Table.Summary.Row>
-            ) : null
-          }
-        />
-      </div>
-
-      <div className="sr-section">
-        <div className="sr-section-head">
-          <h3>佣金明细（整年）</h3>
-        </div>
-        <Table
-          rowKey="rowKey"
-          size="small"
-          loading={loading}
-          columns={matrixColumns}
-          dataSource={report?.matrixRows ?? []}
-          pagination={false}
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: <Empty description="暂无平台账号或当年无订单" /> }}
-        />
       </div>
     </div>
   );

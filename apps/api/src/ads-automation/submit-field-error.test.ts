@@ -1,6 +1,6 @@
 import assert from 'assert';
 import { AdDraft } from './ads-automation.util';
-import { googleAdsParsedErrors } from './google-ads.client';
+import { acknowledgePolicySave, googleAdsParsedErrors } from './google-ads.client';
 import { packSubmitError, resolveSubmitFieldErrors, unpackSubmitError } from './submit-field-error';
 
 const policyBody = {
@@ -118,5 +118,48 @@ const headlineHit = resolveSubmitFieldErrors({
 });
 assert.strictEqual(headlineHit.fieldErrors[0].kind, 'headline');
 assert.strictEqual(headlineHit.fieldErrors[0].index, 0);
+
+const findingBody = {
+  error: {
+    details: [
+      {
+        errors: [
+          {
+            errorCode: { policyFindingError: 'POLICY_FINDING' },
+            message: 'The resource has been disapproved since the policy summary includes policy topics of type PROHIBITED.',
+            location: {
+              fieldPathElements: [
+                { fieldName: 'mutate_operations', index: 1 },
+                { fieldName: 'ad_group_ad_operation' },
+              ],
+            },
+            details: {
+              policyFindingDetails: {
+                policyTopicEntries: [{ type: 'PROHIBITED', topic: 'TRADEMARKS' }],
+              },
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
+const finding = googleAdsParsedErrors(findingBody);
+assert.deepStrictEqual(finding[0].policyTopics, ['TRADEMARKS']);
+const acked = acknowledgePolicySave({
+  mutateOperations: [
+    { campaignBudgetOperation: { create: { name: 'budget' } } },
+    { adGroupAdOperation: { create: { status: 'ENABLED' } } },
+  ],
+}, findingBody);
+assert.ok(acked);
+assert.deepStrictEqual(acked?.topics, ['TRADEMARKS']);
+const adOp = (acked?.body.mutateOperations as Array<Record<string, { policyValidationParameter?: { ignorablePolicyTopics?: string[] } }>>)[1];
+assert.deepStrictEqual(adOp.adGroupAdOperation.policyValidationParameter?.ignorablePolicyTopics, ['TRADEMARKS']);
+assert.strictEqual(
+  (acked?.body.mutateOperations as Array<Record<string, unknown>>)[0].campaignBudgetOperation != null,
+  true,
+);
+assert.strictEqual(acknowledgePolicySave({ mutateOperations: [] }, findingBody), null);
 
 console.log('submit-field-error.test.ts: ok');

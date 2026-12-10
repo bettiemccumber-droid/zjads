@@ -131,7 +131,25 @@ export interface GoogleAdsParsedError {
   violatingText: string;
   policyName: string;
   policyDescription: string;
+  /** PolicyFindingError 里列出的策略主题。网页上这些主题仍可先保存。 */
+  policyTopics: string[];
+  /** 仅 isExemptible 为 true 的豁免键。 */
+  exemptKeys: GoogleAdsPolicyExemptKey[];
 }
+
+/** 可随请求带回的豁免键。 */
+export interface GoogleAdsPolicyExemptKey {
+  policyName: string;
+  violatingText: string;
+}
+
+/** 这些 mutate 操作带 policyValidationParameter，其它操作不能塞这个字段。 */
+const POLICY_OPERATION_KEYS = [
+  'adGroupAdOperation',
+  'adGroupCriterionOperation',
+  'campaignCriterionOperation',
+  'assetOperation',
+] as const;
 
 /**
  * 带上原始响应和本次请求体，便于把 mutate_operations[n] 对回具体文案。
@@ -178,12 +196,17 @@ export function googleAdsParsedErrors(data: unknown): GoogleAdsParsedError[] {
         .filter(([, value]) => value != null && value !== '')
         .map(([key, value]) => `${key}:${String(value)}`)
         .join(',');
-      const policy = asRecord(asRecord(row.details).policyViolationDetails);
+      const details = asRecord(row.details);
+      const policy = asRecord(details.policyViolationDetails);
       const key = asRecord(policy.key);
       const trigger = asRecord(row.trigger);
       const violatingText = firstText(key.violatingText, trigger.stringValue);
       const policyName = typeof key.policyName === 'string' ? key.policyName.trim() : '';
       const policyDescription = firstText(policy.externalPolicyDescription, policy.externalPolicyName);
+      const policyTopics = policyTopicsFrom(details);
+      const exemptKeys = policy.isExemptible === true && policyName
+        ? [{ policyName, violatingText }]
+        : [];
       if (!message && operation?.index == null && !errorCode) continue;
       parsed.push({
         message,
@@ -193,10 +216,101 @@ export function googleAdsParsedErrors(data: unknown): GoogleAdsParsedError[] {
         violatingText,
         policyName,
         policyDescription,
+        policyTopics,
+        exemptKeys,
       });
     }
   }
   return parsed;
+}
+
+/**
+ * 把 Google 返回的可保存策略主题写回同一次创建请求。
+ * 网页后台遇到这些主题会先建成系列；接口默认直接拒绝。
+ * 没有可确认的主题时返回 null，调用方保持原失败。
+ */
+export function acknowledgePolicySave(
+  body: Record<string, unknown>,
+  responseData: unknown,
+): { body: Record<string, unknown>; topics: string[] } | null {
+  const parsed = googleAdsParsedErrors(responseData);
+  const topics = uniqueStrings(parsed.flatMap((error) => error.policyTopics));
+  const exemptKeys = mergeExemptKeys(parsed.flatMap((error) => error.exemptKeys));
+  if (!topics.length && !exemptKeys.length) return null;
+  const operations = body.mutateOperations;
+  if (!Array.isArray(operations)) return null;
+  let changed = false;
+  const nextOps = operations.map((operation) => {
+    const record = asRecord(operation);
+    const key = POLICY_OPERATION_KEYS.find((name) => record[name]);
+    if (!key) return operation;
+    changed = true;
+    const current = asRecord(record[key]);
+    const parameter = asRecord(current.policyValidationParameter);
+    const ignorablePolicyTopics = uniqueStrings([
+      ...stringList(parameter.ignorablePolicyTopics),
+      ...topics,
+    ]);
+    const exemptPolicyViolationKeys = mergeExemptKeys([
+      ...exemptList(parameter.exemptPolicyViolationKeys),
+      ...exemptKeys,
+    ]);
+    return {
+      ...record,
+      [key]: {
+        ...current,
+        policyValidationParameter: {
+          ...parameter,
+          ...(ignorablePolicyTopics.length ? { ignorablePolicyTopics } : {}),
+          ...(exemptPolicyViolationKeys.length ? { exemptPolicyViolationKeys } : {}),
+        },
+      },
+    };
+  });
+  if (!changed) return null;
+  return { body: { ...body, mutateOperations: nextOps }, topics };
+}
+
+/** 从 PolicyFindingDetails 取出主题名。 */
+function policyTopicsFrom(details: Record<string, unknown>): string[] {
+  const finding = asRecord(details.policyFindingDetails);
+  const entries = finding.policyTopicEntries;
+  if (!Array.isArray(entries)) return [];
+  return uniqueStrings(entries.map((entry) => {
+    const topic = asRecord(entry).topic;
+    return typeof topic === 'string' ? topic.trim() : '';
+  }));
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+function exemptList(value: unknown): GoogleAdsPolicyExemptKey[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const row = asRecord(item);
+    const policyName = typeof row.policyName === 'string' ? row.policyName.trim() : '';
+    const violatingText = typeof row.violatingText === 'string' ? row.violatingText : '';
+    return policyName ? [{ policyName, violatingText }] : [];
+  });
+}
+
+function mergeExemptKeys(keys: GoogleAdsPolicyExemptKey[]): GoogleAdsPolicyExemptKey[] {
+  const seen = new Set<string>();
+  const merged: GoogleAdsPolicyExemptKey[] = [];
+  for (const key of keys) {
+    const id = `${key.policyName}\n${key.violatingText}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    merged.push(key);
+  }
+  return merged;
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return [...new Set(values.map((item) => item.trim()).filter(Boolean))];
 }
 
 /**

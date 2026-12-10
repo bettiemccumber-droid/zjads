@@ -49,6 +49,8 @@ import {
 import {
   GoogleAdsClient,
   GoogleAdsCredentials,
+  GoogleAdsRequestError,
+  acknowledgePolicySave,
   googleAdsAppConfig,
   googleAdsAppReady,
   isVerificationBlocking,
@@ -2883,13 +2885,26 @@ export class AdsAutomationService implements OnModuleInit {
     try {
       let data: unknown;
       let mediaSkipped = false;
+      let policyTopics: string[] = [];
       try {
-        data = await this.googleAds.mutate(campaign.customerId, primary as Record<string, unknown>, creds);
+        const sent = await this.mutateSavingLikeAdsUi(
+          campaign.customerId,
+          primary as Record<string, unknown>,
+          creds,
+        );
+        data = sent.data;
+        policyTopics = sent.policyTopics;
       } catch (mediaError) {
         // 图片/商标可选：素材被拒时去掉后重试，不能拖垮整条上广告
         const hasMedia = imageAssets.length > 0 || logoAssets.length > 0;
         if (!hasMedia || !withoutMedia) throw mediaError;
-        data = await this.googleAds.mutate(campaign.customerId, withoutMedia as Record<string, unknown>, creds);
+        const sent = await this.mutateSavingLikeAdsUi(
+          campaign.customerId,
+          withoutMedia as Record<string, unknown>,
+          creds,
+        );
+        data = sent.data;
+        policyTopics = sent.policyTopics;
         mediaSkipped = true;
         await this.prisma.adsOutbox.update({
           where: { id: outbox.id },
@@ -2910,11 +2925,15 @@ export class AdsAutomationService implements OnModuleInit {
         );
       }
       const attachNote = describeMediaAttachResult(attach);
-      const doneMessage = mediaSkipped
-        ? attachNote
-          ? `已在 Google Ads 创建系列 ${resources.campaign}（${attachNote}）`
-          : `已在 Google Ads 创建系列 ${resources.campaign}（图片/商标未挂上，系列已正常创建）`
-        : `已在 Google Ads 创建系列 ${resources.campaign}`;
+      const policyNote = policyTopics.length ? '策略预检已按网页方式保存' : '';
+      const doneMessage = [
+        mediaSkipped
+          ? attachNote
+            ? `已在 Google Ads 创建系列 ${resources.campaign}（${attachNote}）`
+            : `已在 Google Ads 创建系列 ${resources.campaign}（图片/商标未挂上，系列已正常创建）`
+          : `已在 Google Ads 创建系列 ${resources.campaign}`,
+        policyNote,
+      ].filter(Boolean).join('；');
       const mediaWarn =
         mediaSkipped && attach.attached <= 0
           ? '图片或商标素材被拒，系列已创建成功，可稍后补图'
@@ -2950,7 +2969,9 @@ export class AdsAutomationService implements OnModuleInit {
                 ? '已提交到 Google Ads（图片未挂上）'
                 : mediaSkipped && attach.skipped > 0
                   ? `已提交到 Google Ads（部分图片已挂 ${attach.attached}/${attach.attached + attach.skipped}）`
-                  : '已提交到 Google Ads',
+                  : policyNote
+                    ? `已提交到 Google Ads（${policyNote}）`
+                    : '已提交到 Google Ads',
             errorMessage: mediaWarn,
           },
         });
@@ -3005,6 +3026,27 @@ export class AdsAutomationService implements OnModuleInit {
         },
       });
       throw new BadRequestException(located.summary);
+    }
+  }
+
+  /**
+   * 先按原请求创建。Google 若只是返回网页上仍可保存的策略主题，带上这些主题再提交一次。
+   * 第二次仍失败则把这次错误抛出，不继续重试。
+   */
+  private async mutateSavingLikeAdsUi(
+    customerId: string,
+    body: Record<string, unknown>,
+    creds: GoogleAdsCredentials,
+  ): Promise<{ data: unknown; policyTopics: string[] }> {
+    try {
+      const data = await this.googleAds.mutate(customerId, body, creds);
+      return { data, policyTopics: [] };
+    } catch (error) {
+      const responseData = error instanceof GoogleAdsRequestError ? error.responseData : null;
+      const acked = acknowledgePolicySave(body, responseData);
+      if (!acked) throw error;
+      const data = await this.googleAds.mutate(customerId, acked.body, creds);
+      return { data, policyTopics: acked.topics };
     }
   }
 

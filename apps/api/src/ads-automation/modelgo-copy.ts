@@ -7,6 +7,7 @@ import {
   STRUCTURED_SNIPPET_HEADERS,
   adTextLen,
   buildSampleDraft,
+  fixDescriptionSentenceSpacing,
   ensureCompleteSitelinks,
   isUnsafeAdText,
   normalizeStructuredSnippetHeader,
@@ -171,7 +172,7 @@ HARD character limits (count every letter and space; reject your own draft if ov
       'descriptions',
       `Return JSON only:
 {"descriptions": string[${AD_COPY_LIMITS.descriptionCount.prefer}], "translations": {"descriptions": string[${AD_COPY_LIMITS.descriptionCount.prefer}]}}
-HARD limits: each description <= ${AD_COPY_LIMITS.description} (prefer ≤80). Exactly ${AD_COPY_LIMITS.descriptionCount.prefer} unique descriptions. Match audience language; no placeholders like $X. translations.descriptions MUST be Simplified Chinese (简体中文) glosses of the final short descriptions — never Spanish/English/audience language.`,
+HARD limits: each description <= ${AD_COPY_LIMITS.description} (prefer ≤80). Exactly ${AD_COPY_LIMITS.descriptionCount.prefer} unique descriptions. After . ! or ? leave one space before the next word, and count that space toward the limit. Never write "today.Enjoy". Match audience language; no placeholders like $X. translations.descriptions MUST be Simplified Chinese (简体中文) glosses of the final short descriptions — never Spanish/English/audience language.`,
       700,
     ),
     runChunk(
@@ -238,7 +239,7 @@ Need at least ${AD_COPY_LIMITS.headlineCount.min} unique headlines, prefer ${AD_
     const retryDesc = await runChunk(
       'descriptions',
       `Return JSON only: {"descriptions": string[${AD_COPY_LIMITS.descriptionCount.prefer}], "translations": {"descriptions": string[${AD_COPY_LIMITS.descriptionCount.prefer}]}}
-Need at least ${AD_COPY_LIMITS.descriptionCount.min} unique descriptions. Each <= ${AD_COPY_LIMITS.description}.`,
+Need at least ${AD_COPY_LIMITS.descriptionCount.min} unique descriptions. Each <= ${AD_COPY_LIMITS.description}. After . ! or ? leave one space before the next word.`,
       700,
     );
     draft = sanitizeDraftForReview(
@@ -707,7 +708,13 @@ export function enforceAdCopyLimits(draft: AdDraft): AdDraft {
   };
 
   const headlineRows = draft.headlines.map((text) => clamp(text, limits.headline));
-  const descriptionRows = draft.descriptions.map((text) => clamp(text, limits.description));
+  const descriptionRows = draft.descriptions.map((text) => {
+    const normalized = normalizeAdLine(text);
+    const spaced = fixDescriptionSentenceSpacing(normalized);
+    const fitted = adTextLen(spaced) <= limits.description ? spaced : fitAdText(spaced, limits.description);
+    const onlySpacing = fitted === spaced;
+    return { text: fitted, changed: !onlySpacing && fitted !== normalized };
+  });
   const calloutRows = draft.callouts.map((text) => clamp(text, limits.callout));
   const sitelinkRows = draft.sitelinks.map((link) => {
     const linkText = clamp(link.linkText, limits.sitelinkText);
@@ -1120,11 +1127,16 @@ Avoid duplicating these existing lines:
 ${avoid || '- (none)'}`,
     `Return JSON only: {"text": string, "zh": string}.
 Hard limit: text <= ${limit} characters (spaces/punctuation count). Prefer rewriting shorter over long phrases. Strong click intent; specific to this merchant; no placeholders like $X or [link]; no more than 4 consecutive uppercase Latin letters.
-zh must gloss the exact text you return (same meaning), Simplified Chinese for human review.`,
+zh must gloss the exact text you return (same meaning), Simplified Chinese for human review.${
+      input.kind === 'description'
+        ? ' After . ! or ? leave one space before the next word, and count that space toward the limit.'
+        : ''
+    }`,
     400,
     input.personaPrompt,
   );
-  const rawText = normalizeAdLine(String(raw.text ?? ''));
+  const normalized = normalizeAdLine(String(raw.text ?? ''));
+  const rawText = input.kind === 'description' ? fixDescriptionSentenceSpacing(normalized) : normalized;
   if (!rawText) throw new Error('模型没有返回文案');
   const text = fitAdText(rawText, limit);
   const shortened = text !== rawText;

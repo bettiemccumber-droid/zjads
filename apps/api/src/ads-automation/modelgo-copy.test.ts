@@ -7,6 +7,8 @@ import {
   normalizePageKey,
   sanitizeDraftForReview,
   sitelinkPageScore,
+  descriptionNeedsSentenceSpace,
+  fixDescriptionSentenceSpacing,
   validateDraft,
 } from './ads-automation.util';
 import {
@@ -90,6 +92,26 @@ const base = buildSampleDraft({
   countryCode: 'VN',
   languageCode: 'vi',
 });
+
+const glued = 'Buy the Thistle menu today.Enjoy easy delivery, pause or cancel anytime with no commitment';
+const spacedDraft = enforceAdCopyLimits({
+  ...base,
+  headlines: ['Shop today.Save now', 'Second Headline Here', 'Third Headline Here'],
+  descriptions: [glued, 'Shop U.S. meals from $11.50 today.'],
+});
+assert.ok(spacedDraft.descriptions[0].includes('today. Enjoy'));
+assert.ok([...spacedDraft.descriptions[0]].length <= 90);
+assert.ok(!descriptionNeedsSentenceSpace(spacedDraft.descriptions[0]));
+assert.strictEqual(spacedDraft.descriptions[1], 'Shop U.S. meals from $11.50 today.');
+assert.strictEqual(spacedDraft.headlines[0], 'Shop today.Save now');
+assert.ok(validateDraft({
+  ...base,
+  descriptions: [glued, 'Fresh meals delivered daily.'],
+}).some((msg) => msg.includes('描述 1 句号、问号或感叹号后需要空格')));
+assert.strictEqual(
+  fixDescriptionSentenceSpacing('options.All meals!Ready now?Yes'),
+  'options. All meals! Ready now? Yes',
+);
 const crawledPages = [
   { url: 'https://example.com/shop', label: 'Shop' },
   { url: 'https://example.com/collections', label: 'Collections' },

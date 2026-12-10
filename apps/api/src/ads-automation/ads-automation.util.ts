@@ -29,6 +29,24 @@ export function adTextLen(text: string): number {
 }
 
 /**
+ * 句号、问号、感叹号后紧跟字母。
+ * 前面必须是小写字母或数字，避免改动 U.S.、Ph.D. 这类缩写。
+ */
+const DESCRIPTION_SENTENCE_SPACE = /([a-z0-9][.!?])(?=[A-Za-z])/g;
+
+/** 描述是否还会被 Google 判成「标点后缺少空格」。 */
+export function descriptionNeedsSentenceSpace(text: string): boolean {
+  return new RegExp(DESCRIPTION_SENTENCE_SPACE.source).test(text);
+}
+
+/**
+ * 给描述补上句末标点后的空格。不截断，调用方再按 90 字上限缩短。
+ */
+export function fixDescriptionSentenceSpacing(text: string): string {
+  return text.replace(new RegExp(DESCRIPTION_SENTENCE_SPACE.source, 'g'), '$1 ');
+}
+
+/**
  * Google 结构化摘要 header。mutate 必须用英文原文，不能用 TYPES 这类枚举名。
  * @see https://developers.google.com/google-ads/api/reference/data/structured-snippet-headers
  */
@@ -592,6 +610,9 @@ export function validateDraft(draft: AdDraft): string[] {
     const len = adTextLen(text.trim());
     if (len === 0 || adTextLen(text) > limits.description) {
       errors.push(`描述 ${index + 1} 需在 1 到 ${limits.description} 个字符`);
+    }
+    if (descriptionNeedsSentenceSpace(text)) {
+      errors.push(`描述 ${index + 1} 句号、问号或感叹号后需要空格`);
     }
     errors.push(...policyHits(text, `描述 ${index + 1}`, { allowPromo: true }));
   });

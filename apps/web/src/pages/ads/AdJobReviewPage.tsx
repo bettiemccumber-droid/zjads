@@ -437,6 +437,11 @@ function isOverLimit(text: string, max: number) {
   return textLen(text) > max;
 }
 
+/** 描述句号后紧跟字母。只用于广告描述，缩写和小数不会命中。 */
+function descriptionNeedsSentenceSpace(text: string) {
+  return /([a-z0-9][.!?])(?=[A-Za-z])/.test(text);
+}
+
 function charCount(text: string, max: number) {
   const len = textLen(text);
   const over = len > max;
@@ -1389,15 +1394,16 @@ export default function AdJobReviewPage() {
               {previewDescriptions.map((text, index) => {
                 const rejected = fieldErrorAt('description', index);
                 const over = isOverLimit(text, DESC_MAX);
+                const tightSpace = descriptionNeedsSentenceSpace(text);
                 return (
-                <div id={`ad-field-description-${index}`} className={`ad-review__row${over || rejected ? ' ad-review__row--over' : ''}`} key={`d-${index}`}>
+                <div id={`ad-field-description-${index}`} className={`ad-review__row${over || rejected || tightSpace ? ' ad-review__row--over' : ''}`} key={`d-${index}`}>
                   <div className="ad-review__row-index">{index + 1}</div>
                   <div className="ad-review__row-main">
                     <Input.TextArea
                       value={text}
-                      className={over || rejected ? 'ad-review__input--over' : undefined}
+                      className={over || rejected || tightSpace ? 'ad-review__input--over' : undefined}
                       autoSize={{ minRows: 1, maxRows: 3 }}
-                      status={over || rejected ? 'error' : undefined}
+                      status={over || rejected || tightSpace ? 'error' : undefined}
                       disabled={!editable}
                       placeholder={generating && !text ? '生成中…' : undefined}
                       onChange={(event) => {
@@ -1410,6 +1416,9 @@ export default function AdJobReviewPage() {
                     {rejected ? <div className="ad-review__field-over-tip">{rejected}</div> : null}
                     {over ? (
                       <div className="ad-review__field-over-tip">描述最多 {DESC_MAX} 字，请改短</div>
+                    ) : null}
+                    {tightSpace ? (
+                      <div className="ad-review__field-over-tip">句号、问号或感叹号后需要空格</div>
                     ) : null}
                     {zhHint(draft.translations, 'descriptions', index) ? (
                       <div className="ad-review__zh">{zhHint(draft.translations, 'descriptions', index)}</div>

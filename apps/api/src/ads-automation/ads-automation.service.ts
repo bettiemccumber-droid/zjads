@@ -17,6 +17,7 @@ import {
   assertCampaignNameCountry,
   buildCampaignName,
   buildSampleArticle,
+  geoTargetForCountry,
   buildSampleDraft,
   buildTrackUrl,
   acceptedArticleImage,
@@ -1529,7 +1530,7 @@ export class AdsAutomationService implements OnModuleInit {
       throw new BadRequestException('只有待确认的任务可以修改草稿');
     }
     const current = this.readDraft(job.draft);
-    const next: AdDraft = { ...current, ...stripEmpty(patch) };
+    const next = this.ensureGeoTarget({ ...current, ...stripEmpty(patch) }, job.targetCountry);
     await this.prisma.adJob.update({
       where: { id },
       data: { draft: next as unknown as Prisma.InputJsonValue },
@@ -1620,7 +1621,7 @@ export class AdsAutomationService implements OnModuleInit {
     if (job.status !== 'READY_FOR_REVIEW') {
       throw new BadRequestException('文案尚未生成完成');
     }
-    const draft = this.readDraft(job.draft);
+    const draft = this.ensureGeoTarget(this.readDraft(job.draft), job.targetCountry);
     const errors = [...validateDraft(draft), ...validateAdImages(draft)];
     if (errors.length) throw new BadRequestException(errors.join('；'));
 
@@ -1681,6 +1682,7 @@ export class AdsAutomationService implements OnModuleInit {
           customerId: customer.customerId,
           campaignName,
           idempotencyKey,
+          draft: draft as unknown as Prisma.InputJsonValue,
         },
       });
       const campaign = await tx.adAutomationCampaign.create({
@@ -3075,6 +3077,16 @@ export class AdsAutomationService implements OnModuleInit {
     const row = await this.prisma.adAutomationCampaign.findFirst({ where: { id, ownerUserId } });
     if (!row) throw new NotFoundException('广告系列不存在');
     return row;
+  }
+
+  /**
+   * 旧草稿在国家表缺 HK/TW/MO 时地区常量为空。能对上就补上，避免发布被拦住。
+   */
+  private ensureGeoTarget(draft: AdDraft, countryCode: string): AdDraft {
+    if ((draft.geoTargetId || '').trim()) return draft;
+    const geoTargetId = geoTargetForCountry(countryCode);
+    if (!geoTargetId) return draft;
+    return { ...draft, geoTargetId };
   }
 
   private readDraft(value: Prisma.JsonValue | null): AdDraft {

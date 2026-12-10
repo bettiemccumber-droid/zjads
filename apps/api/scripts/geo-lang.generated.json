@@ -83,6 +83,7 @@
     "HM": "2334",
     "VA": "2336",
     "HN": "2340",
+    "HK": "2344",
     "HU": "2348",
     "IS": "2352",
     "IN": "2356",
@@ -120,6 +121,7 @@
     "MX": "2484",
     "MC": "2492",
     "MN": "2496",
+    "MO": "2446",
     "MD": "2498",
     "ME": "2499",
     "MA": "2504",
@@ -199,6 +201,7 @@
     "TR": "2792",
     "TM": "2795",
     "TV": "2798",
+    "TW": "2158",
     "UG": "2800",
     "UA": "2804",
     "MK": "2807",
@@ -217,7 +220,33 @@
     "WS": "2882",
     "YE": "2887",
     "ZM": "2894",
-    "UK": "2826"
+    "UK": "2826",
+    "AI": "2660",
+    "AW": "2533",
+    "BM": "2060",
+    "BV": "2074",
+    "EH": "2732",
+    "FK": "2238",
+    "FO": "2234",
+    "GF": "2254",
+    "GI": "2292",
+    "GL": "2304",
+    "GP": "2312",
+    "IO": "2086",
+    "KY": "2136",
+    "MQ": "2474",
+    "MS": "2500",
+    "PR": "2630",
+    "PS": "2275",
+    "RE": "2638",
+    "SH": "2654",
+    "SJ": "2744",
+    "SY": "2760",
+    "TC": "2796",
+    "VG": "2092",
+    "VI": "2850",
+    "XK": "2900",
+    "YT": "2175"
   },
   "language": {
     "ar": "1019",
@@ -609,6 +638,10 @@
       "label": "VA - Vatican City"
     },
     {
+      "value": "HK",
+      "label": "HK - Hong Kong"
+    },
+    {
       "value": "HN",
       "label": "HN - Honduras"
     },
@@ -759,6 +792,10 @@
     {
       "value": "MN",
       "label": "MN - Mongolia"
+    },
+    {
+      "value": "MO",
+      "label": "MO - Macao"
     },
     {
       "value": "MD",
@@ -1077,6 +1114,10 @@
       "label": "TV - Tuvalu"
     },
     {
+      "value": "TW",
+      "label": "TW - Taiwan"
+    },
+    {
       "value": "UG",
       "label": "UG - Uganda"
     },
@@ -1147,6 +1188,110 @@
     {
       "value": "ZM",
       "label": "ZM - Zambia"
+    },
+    {
+      "value": "AI",
+      "label": "AI - Anguilla"
+    },
+    {
+      "value": "AW",
+      "label": "AW - Aruba"
+    },
+    {
+      "value": "BM",
+      "label": "BM - Bermuda"
+    },
+    {
+      "value": "BV",
+      "label": "BV - Bouvet Island"
+    },
+    {
+      "value": "EH",
+      "label": "EH - Western Sahara"
+    },
+    {
+      "value": "FK",
+      "label": "FK - Falkland Islands"
+    },
+    {
+      "value": "FO",
+      "label": "FO - Faroe Islands"
+    },
+    {
+      "value": "GF",
+      "label": "GF - French Guiana"
+    },
+    {
+      "value": "GI",
+      "label": "GI - Gibraltar"
+    },
+    {
+      "value": "GL",
+      "label": "GL - Greenland"
+    },
+    {
+      "value": "GP",
+      "label": "GP - Guadeloupe"
+    },
+    {
+      "value": "IO",
+      "label": "IO - British Indian Ocean Territory"
+    },
+    {
+      "value": "KY",
+      "label": "KY - Cayman Islands"
+    },
+    {
+      "value": "MQ",
+      "label": "MQ - Martinique"
+    },
+    {
+      "value": "MS",
+      "label": "MS - Montserrat"
+    },
+    {
+      "value": "PR",
+      "label": "PR - Puerto Rico"
+    },
+    {
+      "value": "PS",
+      "label": "PS - Palestine"
+    },
+    {
+      "value": "RE",
+      "label": "RE - Reunion"
+    },
+    {
+      "value": "SH",
+      "label": "SH - Saint Helena"
+    },
+    {
+      "value": "SJ",
+      "label": "SJ - Svalbard and Jan Mayen"
+    },
+    {
+      "value": "SY",
+      "label": "SY - Syria"
+    },
+    {
+      "value": "TC",
+      "label": "TC - Turks and Caicos Islands"
+    },
+    {
+      "value": "VG",
+      "label": "VG - British Virgin Islands"
+    },
+    {
+      "value": "VI",
+      "label": "VI - U.S. Virgin Islands"
+    },
+    {
+      "value": "XK",
+      "label": "XK - Kosovo"
+    },
+    {
+      "value": "YT",
+      "label": "YT - Mayotte"
     }
   ],
   "langOpts": [

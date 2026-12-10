@@ -1415,15 +1415,53 @@ export function joinMerchantPath(merchantUrl: string, path: string): string {
   }
 }
 
+/** 广告点击跟踪参数，不参与「是不是同一页」的判断。 */
+const PAGE_KEY_IGNORED_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'gbraid',
+  'wbraid',
+  'dclid',
+  'yclid',
+  '_ga',
+  'mc_cid',
+  'mc_eid',
+]);
+
 /**
- * 比较两个网址是否同一页面（忽略尾斜杠、www、hash）。
+ * 把能区分页面的查询参数收成稳定字符串。
+ * `kitchenName=Burlington` 会留下来，utm 这类跟踪参数丢掉。
+ */
+function pageQueryKey(params: URLSearchParams): string {
+  const pairs: string[] = [];
+  for (const [rawKey, rawValue] of params.entries()) {
+    const key = rawKey.trim().toLowerCase();
+    if (!key || PAGE_KEY_IGNORED_PARAMS.has(key)) continue;
+    pairs.push(`${key}=${rawValue.trim().toLowerCase()}`);
+  }
+  pairs.sort();
+  return pairs.join('&');
+}
+
+/**
+ * 比较两个网址是否同一页面。
+ * 忽略尾斜杠、www、hash 和广告跟踪参数；保留能区分餐食/页面的查询参数。
  */
 export function normalizePageKey(url: string): string {
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
     const path = parsed.pathname.replace(/\/+$/, '') || '/';
-    return `${host}${path.toLowerCase()}`;
+    const query = pageQueryKey(parsed.searchParams);
+    const page = `${host}${path.toLowerCase()}`;
+    return query ? `${page}?${query}` : page;
   } catch {
     return '';
   }

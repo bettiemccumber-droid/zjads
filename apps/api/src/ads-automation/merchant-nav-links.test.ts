@@ -50,4 +50,14 @@ assert.strictEqual(normalizePageKey(scarce[0].finalUrl), normalizePageKey('http:
 assert.ok(scarce[1].finalUrl.includes('get-a-quote'));
 assert.ok(scarce.every((item) => !/made-up-path/i.test(item.finalUrl)));
 
+const menuBurlington = 'https://www.thistle.co/menu/?kitchenName=Burlington';
+const nextWeekBurlington = 'https://www.thistle.co/next-weeks-menu/?kitchenName=Burlington';
+const nextWeekVacaville = 'https://www.thistle.co/next-weeks-menu/?kitchenName=Vacaville&utm_source=ads';
+assert.notStrictEqual(normalizePageKey(menuBurlington), normalizePageKey(nextWeekBurlington));
+assert.notStrictEqual(normalizePageKey(nextWeekBurlington), normalizePageKey(nextWeekVacaville));
+assert.strictEqual(
+  normalizePageKey(nextWeekVacaville),
+  normalizePageKey('https://www.thistle.co/next-weeks-menu/?utm_source=ads&kitchenName=Vacaville'),
+);
+
 console.log('merchant-nav-links.test ok');

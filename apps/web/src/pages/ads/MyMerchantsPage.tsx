@@ -30,7 +30,7 @@ import {
   saveAdSettings,
   type AdLaunchSettings,
 } from './ad-launch-settings';
-import ChargebackMerchantsPage, { DEFAULT_REJECTION_THRESHOLD } from '../merchant-hub/ChargebackMerchantsPage';
+import ChargebackMerchantsPage from '../merchant-hub/ChargebackMerchantsPage';
 import PersonaLibraryModal, { fetchPersonaSummary } from './PersonaLibraryModal';
 import './MyMerchantsPage.css';
 
@@ -259,7 +259,7 @@ function SettlementInsight({ rows, empty }: { rows: SettlementRow[]; empty: stri
           title: '拒付率',
           dataIndex: 'rejectionRate',
           width: 90,
-          render: (value: number) => percentCell(value, value >= DEFAULT_REJECTION_THRESHOLD),
+          render: (value: number) => percentCell(value, true),
         },
       ]}
     />
@@ -934,15 +934,15 @@ export default function MyMerchantsPage() {
   }, [orgChargebacks]);
   /**
    * 全公司近 90 天拒付率。对上平台和 MID 才显示，没有订单留横线。
-   * 达到拒付商家默认阈值时标红。
+   * 有数字就用红色，和结算率的绿色分开。
    */
   const rejectionCell = (platformCode: string, mid: string) => {
     const rate = rejectionByKey.get(`${(platformCode || '').toLowerCase()}:${mid}`);
     if (rate == null) return blank();
-    return percentCell(rate, rate >= DEFAULT_REJECTION_THRESHOLD);
+    return percentCell(rate, true);
   };
   const rejectionColumnTitle = (
-    <Tooltip title={`全公司近 90 天。拒付率 ≥ ${DEFAULT_REJECTION_THRESHOLD}% 标红`}>
+    <Tooltip title="全公司近 90 天">
       拒付率
     </Tooltip>
   );

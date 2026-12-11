@@ -47,8 +47,8 @@ interface EmployeeOption {
 
 /** 拒付商家默认回溯天数（含昨天） */
 const DEFAULT_LOOKBACK_DAYS = 90;
-/** 拒付商家默认拒付率阈值（%）。商家选取的拒付率标红与此一致。 */
-export const DEFAULT_REJECTION_THRESHOLD = 20;
+/** 拒付商家默认拒付率阈值（%） */
+const DEFAULT_REJECTION_THRESHOLD = 20;
 
 const DATE_PRESETS: { label: string; days: number }[] = [
   { label: '近7天', days: 7 },

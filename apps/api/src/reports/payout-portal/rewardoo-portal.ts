@@ -242,7 +242,7 @@ export async function signInRewardooPortal(
   if (!email.includes('@')) {
     throw new Error('登录名要填邮箱。站点按渠道账号名选择，不要把站点名填在登录名里');
   }
-  const jar = new Map<string, string>();
+  const jar = new HostCookies();
   const { data, headers } = await axios.post(
     LOGIN_URL,
     new URLSearchParams({
@@ -260,7 +260,7 @@ export async function signInRewardooPortal(
       },
     },
   );
-  absorbCookies(jar, headers);
+  absorbCookies(jar, LOGIN_URL, headers);
   const body = asRecord(data);
   const code = body.code;
   if (code !== 0 && code !== '0') {
@@ -277,9 +277,9 @@ export async function signInRewardooPortal(
       timeout: 60000,
       maxRedirects: 0,
       validateStatus: () => true,
-      headers: { Cookie: cookieHeader(jar), Accept: 'text/html,application/json' },
+      headers: { Cookie: cookieHeader(jar, redirect), Accept: 'text/html,application/json' },
     });
-    absorbCookies(jar, next.headers);
+    absorbCookies(jar, redirect, next.headers);
     pages.push(next.data);
     token = jar.get(TOKEN_COOKIE) || token || tokenFromBody(asRecord(next.data)) || tokenFromUrl(redirect);
     const location = rewardooRedirectUrl(String(next.headers.location ?? ''), redirect);
@@ -303,28 +303,31 @@ export async function signInRewardooPortal(
     (options.length === 0 ? rewardooPreferredSiteSlug(preferredSite) : null);
 
   if (site && !jar.get(TOKEN_COOKIE)) {
-    const entered = await axios.get(`${ACCOUNT_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`, {
+    const enteredUrl = `${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`;
+    const entered = await axios.get(enteredUrl, {
       timeout: 60000,
       maxRedirects: 0,
       validateStatus: () => true,
-      headers: { Cookie: cookieHeader(jar), Accept: 'text/html,application/json' },
+      headers: { Cookie: cookieHeader(jar, enteredUrl), Accept: 'text/html,application/json' },
     });
-    absorbCookies(jar, entered.headers);
+    absorbCookies(jar, enteredUrl, entered.headers);
     token = jar.get(TOKEN_COOKIE) || token || tokenFromUrl(String(entered.headers.location ?? ''));
   }
 
   token = decodeCookie(token);
   if (!site) throw new Error('登录后要选择站点，但没有读到站点列表');
-  if (!token && !cookieHeader(jar)) throw new Error('Rewardoo 登录没有返回 token');
-  return { token, site, cookie: cookieHeader(jar) };
+  const withdrawUrl = rewardooWithdrawListUrl(site);
+  const cookie = cookieHeader(jar, withdrawUrl);
+  if (!token && !cookie) throw new Error('Rewardoo 登录没有返回 token');
+  return { token, site, cookie };
 }
 
 /**
- * Payment 列表打在登录同一个域名上。www 上的同名地址不认这次登录会话。
+ * Payment 列表和后台页面在同一个域名。account 上的同名地址会回 HTTP 206。
  * @param site 站点名
  */
 export function rewardooWithdrawListUrl(site: string): string {
-  return `${ACCOUNT_ORIGIN}/${encodeURIComponent(site)}/creator/payments/get_withdraw_list`;
+  return `${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payments/get_withdraw_list`;
 }
 
 /**
@@ -342,17 +345,21 @@ export async function fetchRewardooPortalPayments(
     totalCommissionPaidUsd: null,
   };
   for (let page = 1; page <= 20; page += 1) {
+    const url = rewardooWithdrawListUrl(session.site);
     const { data, status } = await axios.post(
-      rewardooWithdrawListUrl(session.site),
+      url,
       { page, page_size: pageSize, order_field: '', order_seq: '' },
       {
         timeout: 60000,
+        maxRedirects: 0,
         validateStatus: () => true,
         headers: {
           ...(session.token ? { Authorization: session.token } : {}),
           Cookie: session.cookie || `${TOKEN_COOKIE}=${encodeURIComponent(session.token)}`,
           Accept: 'application/json',
           'Content-Type': 'application/json',
+          Origin: APP_ORIGIN,
+          Referer: `${APP_ORIGIN}/${encodeURIComponent(session.site)}/creator/payment/list`,
         },
       },
     );
@@ -468,7 +475,7 @@ function collectSiteFields(value: unknown, found: RewardooPortalSiteOption[]): v
  */
 async function loadRewardooSitesFromChooser(
   pages: unknown[],
-  jar: Map<string, string>,
+  jar: HostCookies,
 ): Promise<RewardooPortalSiteOption[]> {
   const html = pages.map((page) => (typeof page === 'string' ? page : '')).join('\n');
   const acts = [...html.matchAll(/act['"]?\s*[:=]\s*['"]([a-z0-9_]+)['"]/gi)]
@@ -480,7 +487,7 @@ async function loadRewardooSitesFromChooser(
       timeout: 60000,
       validateStatus: () => true,
       headers: {
-        Cookie: cookieHeader(jar),
+        Cookie: cookieHeader(jar, LOGIN_URL),
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
       },
@@ -534,9 +541,56 @@ function tokenFromUrl(raw: string): string {
 }
 
 /**
+ * Cookie 按响应主机分开。account 和 www 的同名 Cookie 不能混着带。
+ */
+class HostCookies {
+  private readonly hosts = new Map<string, Map<string, string>>();
+
+  /**
+   * @param name Cookie 名
+   */
+  get(name: string): string {
+    for (const jar of this.hosts.values()) {
+      const value = jar.get(name);
+      if (value) return value;
+    }
+    return '';
+  }
+
+  /**
+   * @param requestUrl 这次响应来自哪个地址
+   * @param name Cookie 名
+   * @param value Cookie 值
+   */
+  set(requestUrl: string, name: string, value: string): void {
+    const host = new URL(requestUrl).hostname;
+    const jar = this.hosts.get(host) ?? new Map<string, string>();
+    jar.set(name, value);
+    this.hosts.set(host, jar);
+  }
+
+  /**
+   * 只带目标主机自己的 Cookie。
+   * @param requestUrl 即将请求的地址
+   */
+  header(requestUrl: string): string {
+    const host = new URL(requestUrl).hostname;
+    const jar = this.hosts.get(host);
+    if (!jar) return '';
+    return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+  }
+}
+
+/**
+ * @param jar 按主机分开的 Cookie
+ * @param requestUrl 这次响应的地址
  * @param headers 响应头
  */
-function absorbCookies(jar: Map<string, string>, headers: { 'set-cookie'?: unknown }): void {
+function absorbCookies(
+  jar: HostCookies,
+  requestUrl: string,
+  headers: { 'set-cookie'?: unknown },
+): void {
   const raw = headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
   for (const line of list) {
@@ -545,15 +599,17 @@ function absorbCookies(jar: Map<string, string>, headers: { 'set-cookie'?: unkno
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
-    if (name) jar.set(name, value);
+    if (name) jar.set(requestUrl, name, value);
   }
 }
 
 /**
- * @param jar 当次登录收集到的 cookie
+ * 只带目标主机自己的 Cookie。
+ * @param jar 按主机分开的 Cookie
+ * @param requestUrl 即将请求的地址
  */
-function cookieHeader(jar: Map<string, string>): string {
-  return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+function cookieHeader(jar: HostCookies, requestUrl: string): string {
+  return jar.header(requestUrl);
 }
 
 /**

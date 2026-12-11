@@ -98,7 +98,7 @@ function runTests() {
   assert.equal(rewardooPreferredSiteSlug('leijing870@gmail.com'), null);
   assert.equal(
     rewardooWithdrawListUrl('storyunfolded'),
-    'https://account.rewardoo.com/storyunfolded/creator/payments/get_withdraw_list',
+    'https://www.rewardoo.com/storyunfolded/creator/payments/get_withdraw_list',
   );
   assert.equal(rewardooRedirectUrl('/site/choose'), 'https://account.rewardoo.com/site/choose');
   assert.equal(

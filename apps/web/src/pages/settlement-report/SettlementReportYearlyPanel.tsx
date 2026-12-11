@@ -101,12 +101,16 @@ function unwithdrawnUsd(row: SettlementYearlyMonthRow) {
   );
 }
 
-function toneClass(value: number, tone: 'cost' | 'book' | 'in' | 'profit') {
-  if (Math.abs(value) < 0.005) return 'sr-year-zero';
-  if (tone === 'profit') return value < 0 ? 'sr-year-profit-neg' : 'sr-year-profit-pos';
-  if (tone === 'cost') return 'sr-year-cost';
-  if (tone === 'book') return 'sr-year-book';
-  return 'sr-year-in';
+type YearTone = 'spend' | 'book' | 'rejected' | 'receivable' | 'received' | 'held' | 'profit';
+
+/**
+ * 失效和亏损用红，提现和结算用绿，广告费用橙。零值和非数字保持灰色。
+ */
+function toneClass(value: number, tone: YearTone) {
+  const n = finiteMoney(value);
+  if (Math.abs(n) < 0.005) return 'sr-year-zero';
+  if (tone === 'profit') return n < 0 ? 'sr-year-profit-neg' : 'sr-year-profit-pos';
+  return `sr-year-${tone}`;
 }
 
 /**
@@ -178,7 +182,7 @@ export default function SettlementReportYearlyPanel({
   const yearProfitCny = yearProfitUsd * rate;
   const yearUnwithdrawnUsd = yearTotal ? unwithdrawnUsd(yearTotal) : 0;
 
-  const renderMoney = (value: number, tone: 'cost' | 'book' | 'in' | 'profit', asCny = false) => (
+  const renderMoney = (value: number, tone: YearTone, asCny = false) => (
     <span className={toneClass(value, tone)}>{asCny ? moneyCnyAmount(value) : moneyUsd(value)}</span>
   );
 
@@ -215,47 +219,47 @@ export default function SettlementReportYearlyPanel({
         <Spin spinning={loading}>
           {yearTotal && (
             <div className="sr-year-kpis">
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--spend">
                 <div className="sr-year-kpi-label">广告费 ($)</div>
-                <div className={`sr-year-kpi-value ${toneClass(yearTotal.adSpendUsd, 'cost')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.adSpendUsd, 'spend')}`}>
                   {moneyUsd(yearTotal.adSpendUsd)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--spend">
                 <div className="sr-year-kpi-label">广告费 (¥)</div>
-                <div className={`sr-year-kpi-value ${toneClass(yearTotal.adSpendUsd, 'cost')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.adSpendUsd, 'spend')}`}>
                   {moneyCny(yearTotal.adSpendUsd, rate)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--book">
                 <div className="sr-year-kpi-label">账面佣金 ($)</div>
                 <div className={`sr-year-kpi-value ${toneClass(yearTotal.bookCommissionUsd, 'book')}`}>
                   {moneyUsd(yearTotal.bookCommissionUsd)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--rejected">
                 <div className="sr-year-kpi-label">失效佣金 ($)</div>
-                <div className={`sr-year-kpi-value ${toneClass(yearTotal.rejectedCommissionUsd, 'cost')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.rejectedCommissionUsd, 'rejected')}`}>
                   {moneyUsd(yearTotal.rejectedCommissionUsd)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--received">
                 <div className="sr-year-kpi-label">实收佣金 ($)</div>
-                <div className={`sr-year-kpi-value ${toneClass(yearTotal.actualCommissionUsd, 'in')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.actualCommissionUsd, 'received')}`}>
                   {moneyUsd(yearTotal.actualCommissionUsd)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--received">
                 <div className="sr-year-kpi-label">实收佣金 (¥)</div>
-                <div className={`sr-year-kpi-value ${toneClass(yearTotal.actualCommissionUsd, 'in')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.actualCommissionUsd, 'received')}`}>
                   {moneyCny(yearTotal.actualCommissionUsd, rate)}
                 </div>
               </div>
-              <div className="sr-year-kpi">
+              <div className="sr-year-kpi sr-year-kpi--held">
                 <div className="sr-year-kpi-label" title="账面佣金 − 失效佣金 − 实收佣金">
                   未提现佣金 ($)
                 </div>
-                <div className={`sr-year-kpi-value ${toneClass(yearUnwithdrawnUsd, yearUnwithdrawnUsd < -0.005 ? 'profit' : 'book')}`}>
+                <div className={`sr-year-kpi-value ${toneClass(yearUnwithdrawnUsd, yearUnwithdrawnUsd < -0.005 ? 'profit' : 'held')}`}>
                   {moneyUsd(yearUnwithdrawnUsd)}
                 </div>
               </div>
@@ -272,14 +276,14 @@ export default function SettlementReportYearlyPanel({
               <thead>
                 <tr>
                   <th>月份</th>
-                  <th>广告费 ($)</th>
-                  <th>广告费 (¥)</th>
-                  <th>账面佣金 ($)</th>
-                  <th>失效佣金 ($)</th>
-                  <th>应收佣金 ($)</th>
-                  <th>实收佣金 ($)</th>
-                  <th>实收佣金 (¥)</th>
-                  <th>可分配利润 (¥)</th>
+                  <th className="sr-year-th-spend">广告费 ($)</th>
+                  <th className="sr-year-th-spend">广告费 (¥)</th>
+                  <th className="sr-year-th-book">账面佣金 ($)</th>
+                  <th className="sr-year-th-rejected">失效佣金 ($)</th>
+                  <th className="sr-year-th-receivable">应收佣金 ($)</th>
+                  <th className="sr-year-th-received">实收佣金 ($)</th>
+                  <th className="sr-year-th-received">实收佣金 (¥)</th>
+                  <th className="sr-year-th-profit">可分配利润 (¥)</th>
                 </tr>
               </thead>
               <tbody>
@@ -288,13 +292,13 @@ export default function SettlementReportYearlyPanel({
                   return (
                     <tr key={row.month}>
                       <td className="sr-year-month">{monthLabel(row.month)}</td>
-                      <td align="right">{renderMoney(row.adSpendUsd, 'cost')}</td>
-                      <td align="right">{renderMoney(row.adSpendUsd * rate, 'cost', true)}</td>
+                      <td align="right">{renderMoney(row.adSpendUsd, 'spend')}</td>
+                      <td align="right">{renderMoney(row.adSpendUsd * rate, 'spend', true)}</td>
                       <td align="right">{renderMoney(row.bookCommissionUsd, 'book')}</td>
-                      <td align="right">{renderMoney(row.rejectedCommissionUsd, 'cost')}</td>
-                      <td align="right">{renderMoney(row.receivableCommissionUsd, 'in')}</td>
-                      <td align="right">{renderMoney(row.actualCommissionUsd, 'in')}</td>
-                      <td align="right">{renderMoney(row.actualCommissionUsd * rate, 'in', true)}</td>
+                      <td align="right">{renderMoney(row.rejectedCommissionUsd, 'rejected')}</td>
+                      <td align="right">{renderMoney(row.receivableCommissionUsd, 'receivable')}</td>
+                      <td align="right">{renderMoney(row.actualCommissionUsd, 'received')}</td>
+                      <td align="right">{renderMoney(row.actualCommissionUsd * rate, 'received', true)}</td>
                       <td align="right">{renderMoney(rowProfitCny, 'profit', true)}</td>
                     </tr>
                   );
@@ -311,13 +315,13 @@ export default function SettlementReportYearlyPanel({
                 <tfoot>
                   <tr className="sr-year-total">
                     <td>年合计</td>
-                    <td align="right">{renderMoney(yearTotal.adSpendUsd, 'cost')}</td>
-                    <td align="right">{renderMoney(yearTotal.adSpendUsd * rate, 'cost', true)}</td>
+                    <td align="right">{renderMoney(yearTotal.adSpendUsd, 'spend')}</td>
+                    <td align="right">{renderMoney(yearTotal.adSpendUsd * rate, 'spend', true)}</td>
                     <td align="right">{renderMoney(yearTotal.bookCommissionUsd, 'book')}</td>
-                    <td align="right">{renderMoney(yearTotal.rejectedCommissionUsd, 'cost')}</td>
-                    <td align="right">{renderMoney(yearTotal.receivableCommissionUsd, 'in')}</td>
-                    <td align="right">{renderMoney(yearTotal.actualCommissionUsd, 'in')}</td>
-                    <td align="right">{renderMoney(yearTotal.actualCommissionUsd * rate, 'in', true)}</td>
+                    <td align="right">{renderMoney(yearTotal.rejectedCommissionUsd, 'rejected')}</td>
+                    <td align="right">{renderMoney(yearTotal.receivableCommissionUsd, 'receivable')}</td>
+                    <td align="right">{renderMoney(yearTotal.actualCommissionUsd, 'received')}</td>
+                    <td align="right">{renderMoney(yearTotal.actualCommissionUsd * rate, 'received', true)}</td>
                     <td align="right">{renderMoney(yearProfitCny, 'profit', true)}</td>
                   </tr>
                 </tfoot>

@@ -680,41 +680,51 @@
 
 .sr-year-kpis {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px;
   padding: 14px 18px 6px;
 }
 
 .sr-year-kpi {
   min-width: 0;
-  padding: 12px 14px;
+  padding: 10px 10px 10px 12px;
   background: #fbfcfd;
   border: 1px solid #eef1f4;
+  border-left-width: 3px;
   border-radius: 8px;
 }
+
+.sr-year-kpi--spend { background: #fff8f1; border-left-color: #d46b08; }
+.sr-year-kpi--book { background: #f5f8ff; border-left-color: #3b7ddd; }
+.sr-year-kpi--rejected { background: #fff6f6; border-left-color: #e15b64; }
+.sr-year-kpi--received { background: #f3faf6; border-left-color: #2f9e62; }
+.sr-year-kpi--held { background: #f2fbfb; border-left-color: #0c7c8c; }
 
 .sr-year-kpi.is-pos {
   background: #f4fbf6;
   border-color: #d9f0e1;
+  border-left-color: #14804a;
 }
 
 .sr-year-kpi.is-neg {
   background: #fff7f7;
   border-color: #f6d6d8;
+  border-left-color: #e15b64;
 }
 
 .sr-year-kpi-label {
   font-size: 12px;
   color: #8c8c8c;
+  white-space: nowrap;
 }
 
 .sr-year-kpi-value {
   margin-top: 6px;
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
-  word-break: break-all;
+  white-space: nowrap;
 }
 
 .sr-year-table-wrap {
@@ -743,6 +753,13 @@
   text-align: right;
 }
 
+.sr-year-page table.sr-year-table th.sr-year-th-spend { color: #d46b08; }
+.sr-year-page table.sr-year-table th.sr-year-th-book { color: #3b7ddd; }
+.sr-year-page table.sr-year-table th.sr-year-th-rejected { color: #e15b64; }
+.sr-year-page table.sr-year-table th.sr-year-th-receivable { color: #2f9e62; }
+.sr-year-page table.sr-year-table th.sr-year-th-received { color: #2f9e62; }
+.sr-year-page table.sr-year-table th.sr-year-th-profit { color: #2f9e62; }
+
 .sr-year-page table.sr-year-table th:first-child,
 .sr-year-page table.sr-year-table td.sr-year-month,
 .sr-year-page table.sr-year-table tfoot td:first-child {
@@ -756,21 +773,33 @@
 }
 
 .sr-year-page table.sr-year-table tr.sr-year-total td {
-  background: #f4fbf4;
+  background: #f6f7f9;
   font-weight: 600;
   border-bottom: none;
 }
 
-.sr-year-page .sr-year-cost {
-  color: #e15b64;
+.sr-year-page .sr-year-spend {
+  color: #d46b08;
 }
 
 .sr-year-page .sr-year-book {
   color: #3b7ddd;
 }
 
-.sr-year-page .sr-year-in {
+.sr-year-page .sr-year-rejected {
+  color: #e15b64;
+}
+
+.sr-year-page .sr-year-receivable {
   color: #2f9e62;
+}
+
+.sr-year-page .sr-year-received {
+  color: #2f9e62;
+}
+
+.sr-year-page .sr-year-held {
+  color: #0c7c8c;
 }
 
 .sr-year-page .sr-year-zero {
@@ -795,9 +824,15 @@
   color: rgba(0, 0, 0, 0.45);
 }
 
+@media (max-width: 1280px) {
+  .sr-year-kpi-value {
+    font-size: 14px;
+  }
+}
+
 @media (max-width: 1100px) {
   .sr-year-kpis {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

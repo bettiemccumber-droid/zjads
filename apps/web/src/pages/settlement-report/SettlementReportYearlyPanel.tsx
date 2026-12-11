@@ -92,6 +92,15 @@ function profitUsd(row: SettlementYearlyMonthRow) {
   return Number(row.actualCommissionUsd || 0) - Number(row.adSpendUsd || 0);
 }
 
+/** 未提现佣金 = 账面佣金 − 失效佣金 − 实收佣金 */
+function unwithdrawnUsd(row: SettlementYearlyMonthRow) {
+  return (
+    Number(row.bookCommissionUsd || 0) -
+    Number(row.rejectedCommissionUsd || 0) -
+    Number(row.actualCommissionUsd || 0)
+  );
+}
+
 function toneClass(value: number, tone: 'cost' | 'book' | 'in' | 'profit') {
   if (Math.abs(value) < 0.005) return 'sr-year-zero';
   if (tone === 'profit') return value < 0 ? 'sr-year-profit-neg' : 'sr-year-profit-pos';
@@ -167,6 +176,7 @@ export default function SettlementReportYearlyPanel({
   const yearTotal = report?.yearTotal;
   const yearProfitUsd = yearTotal ? profitUsd(yearTotal) : 0;
   const yearProfitCny = yearProfitUsd * rate;
+  const yearUnwithdrawnUsd = yearTotal ? unwithdrawnUsd(yearTotal) : 0;
 
   const renderMoney = (value: number, tone: 'cost' | 'book' | 'in' | 'profit', asCny = false) => (
     <span className={toneClass(value, tone)}>{asCny ? moneyCnyAmount(value) : moneyUsd(value)}</span>
@@ -241,6 +251,14 @@ export default function SettlementReportYearlyPanel({
                   {moneyCny(yearTotal.actualCommissionUsd, rate)}
                 </div>
               </div>
+              <div className="sr-year-kpi">
+                <div className="sr-year-kpi-label" title="账面佣金 − 失效佣金 − 实收佣金">
+                  未提现佣金 ($)
+                </div>
+                <div className={`sr-year-kpi-value ${toneClass(yearUnwithdrawnUsd, yearUnwithdrawnUsd < -0.005 ? 'profit' : 'book')}`}>
+                  {moneyUsd(yearUnwithdrawnUsd)}
+                </div>
+              </div>
               <div className={`sr-year-kpi ${profitCardClass}`}>
                 <div className="sr-year-kpi-label">可分配利润 (¥)</div>
                 <div className={`sr-year-kpi-value ${toneClass(yearProfitCny, 'profit')}`}>
@@ -307,7 +325,7 @@ export default function SettlementReportYearlyPanel({
             </table>
           </div>
           <p className="sr-year-foot">
-            可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。
+            未提现佣金 = 账面佣金 − 失效佣金 − 实收佣金。可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。
           </p>
         </Spin>
       </div>

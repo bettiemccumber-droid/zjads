@@ -43,6 +43,8 @@ export interface RewardooPortalSession {
   token: string;
   site: string;
   cookie: string;
+  /** 按主机分开的登录 Cookie。读取打款时按请求地址再取一次。 */
+  jar: HostCookies;
 }
 
 interface WithdrawPayload {
@@ -302,24 +304,42 @@ export async function signInRewardooPortal(
     (options.length === 1 ? options[0]?.slug ?? null : null) ||
     (options.length === 0 ? rewardooPreferredSiteSlug(preferredSite) : null);
 
-  if (site && !jar.get(TOKEN_COOKIE)) {
-    const enteredUrl = `${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`;
-    const entered = await axios.get(enteredUrl, {
-      timeout: 60000,
-      maxRedirects: 0,
-      validateStatus: () => true,
-      headers: { Cookie: cookieHeader(jar, enteredUrl), Accept: 'text/html,application/json' },
-    });
-    absorbCookies(jar, enteredUrl, entered.headers);
-    token = jar.get(TOKEN_COOKIE) || token || tokenFromUrl(String(entered.headers.location ?? ''));
+  if (site) {
+    let pageUrl = `${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`;
+    for (let hop = 0; hop < 4; hop += 1) {
+      const entered = await axios.get(pageUrl, {
+        timeout: 60000,
+        maxRedirects: 0,
+        validateStatus: () => true,
+        headers: {
+          Cookie: withAuthCookie(cookieHeader(jar, pageUrl), token),
+          Accept: 'text/html,application/json',
+          ...(token ? { Authorization: decodeCookie(token) } : {}),
+        },
+      });
+      absorbCookies(jar, pageUrl, entered.headers);
+      token = jar.get(TOKEN_COOKIE) || token || tokenFromUrl(String(entered.headers.location ?? ''));
+      const next = rewardooRedirectUrl(String(entered.headers.location ?? ''), pageUrl);
+      if (!next || entered.status < 300 || entered.status >= 400 || isLoginUrl(next)) break;
+      pageUrl = next;
+    }
   }
 
   token = decodeCookie(token);
+  if (site && token) {
+    for (const host of [new URL(APP_ORIGIN).hostname, new URL(ACCOUNT_ORIGIN).hostname]) {
+      const header = jar.header(`https://${host}/`);
+      const present = header
+        .split(';')
+        .some((part) => part.trim().toLowerCase().startsWith(`${TOKEN_COOKIE.toLowerCase()}=`));
+      if (!present) jar.set(host, TOKEN_COOKIE, token);
+    }
+  }
   if (!site) throw new Error('登录后要选择站点，但没有读到站点列表');
   const withdrawUrl = rewardooWithdrawListUrl(site);
-  const cookie = cookieHeader(jar, withdrawUrl);
+  const cookie = withAuthCookie(cookieHeader(jar, withdrawUrl), token);
   if (!token && !cookie) throw new Error('Rewardoo 登录没有返回 token');
-  return { token, site, cookie };
+  return { token, site, cookie, jar };
 }
 
 /**
@@ -344,32 +364,43 @@ export async function fetchRewardooPortalPayments(
     paymentInProgressUsd: null,
     totalCommissionPaidUsd: null,
   };
+  let url = rewardooWithdrawListUrl(session.site);
   for (let page = 1; page <= 20; page += 1) {
-    const url = rewardooWithdrawListUrl(session.site);
-    const { data, status } = await axios.post(
-      url,
-      { page, page_size: pageSize, order_field: '', order_seq: '' },
-      {
+    const payload = { page, page_size: pageSize, order_field: '', order_seq: '' };
+    let data: unknown = null;
+    let status = 0;
+    for (let hop = 0; hop < 4; hop += 1) {
+      const origin = new URL(url).origin;
+      const response = await axios.post(url, payload, {
         timeout: 60000,
         maxRedirects: 0,
         validateStatus: () => true,
         headers: {
           ...(session.token ? { Authorization: session.token } : {}),
-          Cookie: session.cookie || `${TOKEN_COOKIE}=${encodeURIComponent(session.token)}`,
+          Cookie: withAuthCookie(session.jar.header(url), session.token),
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          Origin: APP_ORIGIN,
+          Origin: origin,
           Referer: `${APP_ORIGIN}/${encodeURIComponent(session.site)}/creator/payment/list`,
         },
-      },
-    );
+      });
+      absorbCookies(session.jar, url, response.headers);
+      data = response.data;
+      status = response.status;
+      if (status < 300 || status >= 400) break;
+      const next = rewardooRedirectUrl(String(response.headers.location ?? ''), url);
+      if (!next || isLoginUrl(next)) {
+        throw new Error(`Rewardoo Payment 读取失败：HTTP ${status}`);
+      }
+      url = next;
+    }
     const body = asRecord(data);
     const code = body.code;
-    if (status >= 300 || (code !== 0 && code !== '0')) {
+    if ((status >= 300 && status !== 206) || (code !== 0 && code !== '0' && !hasWithdrawList(body))) {
       const detail = String(body.msg || body.message || '').trim() || `HTTP ${status}`;
       throw new Error(`Rewardoo Payment 读取失败：${detail}`);
     }
-    const parsed = parseRewardooPortalPayload(body.data);
+    const parsed = parseRewardooPortalPayload(body.data ?? body);
     if (page === 1) cards = parsed.cards;
     lines.push(...parsed.lines);
     if (parsed.lines.length === 0 || lines.length >= parsed.count) break;
@@ -541,7 +572,7 @@ function tokenFromUrl(raw: string): string {
 }
 
 /**
- * Cookie 按响应主机分开。account 和 www 的同名 Cookie 不能混着带。
+ * Cookie 按作用域分开。主机自己的 Cookie 不串到另一个子域，Domain 覆盖的可以带上。
  */
 class HostCookies {
   private readonly hosts = new Map<string, Map<string, string>>();
@@ -558,26 +589,36 @@ class HostCookies {
   }
 
   /**
-   * @param requestUrl 这次响应来自哪个地址
+   * @param scope 主机名，或 .rewardoo.com 这种父域
    * @param name Cookie 名
    * @param value Cookie 值
    */
-  set(requestUrl: string, name: string, value: string): void {
-    const host = new URL(requestUrl).hostname;
-    const jar = this.hosts.get(host) ?? new Map<string, string>();
+  set(scope: string, name: string, value: string): void {
+    const key = scope.trim().toLowerCase();
+    const jar = this.hosts.get(key) ?? new Map<string, string>();
     jar.set(name, value);
-    this.hosts.set(host, jar);
+    this.hosts.set(key, jar);
   }
 
   /**
-   * 只带目标主机自己的 Cookie。
+   * 带上这个地址能用的 Cookie。父域在前，主机自己的覆盖同名项。
    * @param requestUrl 即将请求的地址
    */
   header(requestUrl: string): string {
-    const host = new URL(requestUrl).hostname;
-    const jar = this.hosts.get(host);
-    if (!jar) return '';
-    return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+    const host = new URL(requestUrl).hostname.toLowerCase();
+    const matched = new Map<string, string>();
+    const scopes = [...this.hosts.keys()];
+    const ordered = [
+      ...scopes.filter((scope) => scope.startsWith('.')),
+      ...scopes.filter((scope) => !scope.startsWith('.')),
+    ];
+    for (const scope of ordered) {
+      if (!cookieScopeMatches(host, scope)) continue;
+      const jar = this.hosts.get(scope);
+      if (!jar) continue;
+      for (const [name, value] of jar) matched.set(name, value);
+    }
+    return [...matched.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
   }
 }
 
@@ -599,8 +640,71 @@ function absorbCookies(
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
-    if (name) jar.set(requestUrl, name, value);
+    if (name) jar.set(cookieScope(requestUrl, String(line)), name, value);
   }
+}
+
+/**
+ * 跳到登录页就不要再跟了。
+ * @param raw 重定向地址
+ */
+function isLoginUrl(raw: string): boolean {
+  try {
+    return /\/login\/?$/i.test(new URL(raw).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 响应里已经有提现列表时，即使状态码不是 200 也读。
+ * @param body 接口 JSON
+ */
+function hasWithdrawList(body: Record<string, unknown>): boolean {
+  const data = body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : body;
+  return Array.isArray(data.withdraws);
+}
+
+/**
+ * 请求里带上登录 Cookie。只在这个主机还没有它时补上。
+ * @param header 已有 Cookie 头
+ * @param token 登录令牌
+ */
+function withAuthCookie(header: string, token: string): string {
+  const value = decodeCookie(token);
+  if (!value) return header;
+  const present = header.split(';').some((part) => part.trim().toLowerCase().startsWith(`${TOKEN_COOKIE.toLowerCase()}=`));
+  if (present) return header;
+  const pair = `${TOKEN_COOKIE}=${value}`;
+  return header ? `${header}; ${pair}` : pair;
+}
+
+/**
+ * Set-Cookie 写了父域就按父域存，否则只属于响应主机。
+ * @param requestUrl 这次响应的地址
+ * @param setCookieLine 一整条 Set-Cookie
+ */
+export function cookieScope(requestUrl: string, setCookieLine: string): string {
+  const host = new URL(requestUrl).hostname.toLowerCase();
+  const name = (setCookieLine.split(';')[0] ?? '').split('=')[0]?.trim() ?? '';
+  if (name.startsWith('__Host-')) return host;
+  const match = /(?:^|;)\s*Domain=([^;]+)/i.exec(setCookieLine);
+  if (!match) return host;
+  let domain = match[1].trim().toLowerCase();
+  if (!domain.startsWith('.')) domain = `.${domain}`;
+  return cookieScopeMatches(host, domain) ? domain : host;
+}
+
+/**
+ * @param host 请求主机
+ * @param scope 主机名或父域
+ */
+export function cookieScopeMatches(host: string, scope: string): boolean {
+  const name = host.toLowerCase();
+  const domain = scope.toLowerCase();
+  if (!domain.startsWith('.')) return name === domain;
+  const bare = domain.slice(1);
+  return name === bare || name.endsWith(`.${bare}`);
 }
 
 /**

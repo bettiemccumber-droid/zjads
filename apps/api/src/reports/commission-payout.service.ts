@@ -45,6 +45,11 @@ import {
 import { AuthUser, isCompanyWideScope, resolveOwnerUserId } from '../common/ownership.util';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  groupLinkhaitaoPayoutAccounts,
+  linkhaitaoPayoutTitle,
+  pickRicherLinkhaitaoSnapshot,
+} from './linkhaitao-payout-group.util';
 import { monthToDateRange, roundMoney } from './settlement-monthly.util';
 import {
   fetchPartnermaticPortalCards,
@@ -135,6 +140,18 @@ export interface CommissionPayoutPaymentLine {
   type: string;
 }
 
+export interface PayoutLoginSummary {
+  id: number;
+  username: string;
+}
+
+export interface PayoutLoginState {
+  channelAccountId: number;
+  payoutLoginSaved: boolean;
+  payoutLoginUsername: string;
+  payoutLogins: PayoutLoginSummary[];
+}
+
 export interface CommissionPayoutAccountBlock {
   channelAccountId: number;
   displayName: string;
@@ -159,8 +176,10 @@ export interface CommissionPayoutAccountBlock {
   note?: string;
   /** 是否已保存联盟后台登录。密码不下发。 */
   payoutLoginSaved?: boolean;
-  /** 已保存的登录名 */
+  /** 已保存的登录名，多个用顿号隔开 */
   payoutLoginUsername?: string;
+  /** 已保存的登录。同一渠道可以有多套。 */
+  payoutLogins?: PayoutLoginSummary[];
   /** 渠道所属员工。Rewardoo 合并钱包时不能跨员工。 */
   ownerUserId?: number;
 }
@@ -234,11 +253,19 @@ export class CommissionPayoutService {
     );
 
     const displayAccounts =
-      code === 'rewardoo' ? this.collapseRewardooAccountsByToken(accounts) : accounts.map((a) => ({
-            primary: a,
-            aliases: [a.affiliateAlias].filter(Boolean),
-            members: [a],
-          }));
+      code === 'rewardoo'
+        ? this.collapseRewardooAccountsByToken(accounts)
+        : code === 'linkhaitao'
+          ? groupLinkhaitaoPayoutAccounts(accounts).map((group) => ({
+              primary: group.primary,
+              aliases: group.alias ? [group.alias] : [],
+              members: group.members,
+            }))
+          : accounts.map((a) => ({
+              primary: a,
+              aliases: [a.affiliateAlias].filter(Boolean),
+              members: [a],
+            }));
 
     const accountIds = displayAccounts.flatMap((g) => g.members.map((m) => m.id));
     const snapshots =
@@ -252,15 +279,37 @@ export class CommissionPayoutService {
             },
           });
     const snapByAccount = new Map(snapshots.map((s) => [s.channelAccountId, s]));
+    const lhLoginIds =
+      code === 'linkhaitao' && accountIds.length
+        ? new Set(
+            (
+              await this.prisma.commissionPayoutLogin.findMany({
+                where: { channelAccountId: { in: accountIds } },
+                select: { channelAccountId: true },
+              })
+            ).map((row) => row.channelAccountId),
+          )
+        : new Set<number>();
 
     const blocks: CommissionPayoutAccountBlock[] = [];
     for (const group of displayAccounts) {
+      const memberSnaps = group.members
+        .map((member) => snapByAccount.get(member.id))
+        .filter((row): row is NonNullable<typeof row> => row != null);
       const snap =
-        group.members.map((m) => snapByAccount.get(m.id)).find((s) => s != null) ?? null;
+        code === 'linkhaitao'
+          ? pickRicherLinkhaitaoSnapshot(memberSnaps)
+          : (memberSnaps[0] ?? null);
+      const loginMember =
+        code === 'linkhaitao'
+          ? group.members.find((member) => lhLoginIds.has(member.id))
+          : undefined;
       const displayName =
         code === 'rewardoo'
           ? `Rewardoo 钱包 · ${group.primary.displayName}`
-          : group.primary.displayName;
+          : code === 'linkhaitao'
+            ? linkhaitaoPayoutTitle(group.members) || group.primary.displayName
+            : group.primary.displayName;
       const affiliateAlias =
         code === 'rewardoo'
           ? group.aliases.length
@@ -268,9 +317,10 @@ export class CommissionPayoutService {
             : '账号级提现'
           : group.primary.affiliateAlias;
 
+      const shownAccountId = loginMember?.id ?? snap?.channelAccountId ?? group.primary.id;
       if (!snap) {
         blocks.push({
-          channelAccountId: group.primary.id,
+          channelAccountId: shownAccountId,
           ownerUserId: group.primary.ownerUserId,
           displayName,
           affiliateAlias,
@@ -295,7 +345,7 @@ export class CommissionPayoutService {
         ? roundMoney(payments.reduce((s, p) => s + p.amountUsd, 0))
         : Number(snap.paidInMonthUsd);
       blocks.push({
-        channelAccountId: group.primary.id,
+        channelAccountId: shownAccountId,
         ownerUserId: group.primary.ownerUserId,
         displayName,
         affiliateAlias,
@@ -486,6 +536,35 @@ export class CommissionPayoutService {
         });
         for (const account of groupAccounts) {
           await this.upsertPayoutSnapshot(code, account, shared, syncedAt);
+        }
+      }
+    } else if (code === 'linkhaitao') {
+      const captcha = { code: (captchaCode ?? '').trim() };
+      const loginRows = await this.prisma.commissionPayoutLogin.findMany({
+        where: { channelAccountId: { in: accounts.map((account) => account.id) } },
+        select: { channelAccountId: true },
+      });
+      const loginIds = new Set(loginRows.map((row) => row.channelAccountId));
+      for (const group of groupLinkhaitaoPayoutAccounts(accounts)) {
+        const lead = group.members.find((member) => loginIds.has(member.id)) ?? group.primary;
+        const block = await this.buildNetworkV2SummaryAccountLatest(code, lead, captcha);
+        const payments = filterMonth
+          ? block.payments.filter((payment) => payment.paidDate?.startsWith(`${filterMonth}-`))
+          : block.payments;
+        blocks.push({
+          ...block,
+          channelAccountId: lead.id,
+          ownerUserId: lead.ownerUserId,
+          displayName: linkhaitaoPayoutTitle(group.members) || lead.displayName,
+          affiliateAlias: group.alias || lead.affiliateAlias,
+          payments,
+          paidInMonthUsd: filterMonth
+            ? roundMoney(payments.reduce((sum, payment) => sum + payment.amountUsd, 0))
+            : block.paidInMonthUsd,
+          orderSide: emptyOrderSide(),
+        });
+        for (const member of group.members) {
+          await this.upsertPayoutSnapshot(code, member, block, syncedAt);
         }
       }
     } else if (V2_SUMMARY_PLATFORMS.has(code)) {
@@ -814,16 +893,16 @@ export class CommissionPayoutService {
 
   /**
    * 已保存登录且这次带了验证码时，登录并读提现记录。
+   * 验证码只能用一次，所以只用最早保存的那一套。
    * 没有保存登录则返回 null，验证码留给下一个账号。
-   * 验证码用过一次就清空。登录失败保留上次结果。
+   * 登录失败保留上次结果。
    */
   private async readLinkhaitaoPortalWithCaptcha(
     account: { id: number; displayName: string; affiliateAlias: string },
     captcha: { code: string },
   ): Promise<CommissionPayoutAccountBlock | null> {
-    const login = await this.prisma.commissionPayoutLogin.findUnique({
-      where: { channelAccountId: account.id },
-    });
+    const logins = await this.payoutLoginsFor(account.id);
+    const login = logins[0];
     if (!login) return null;
     const code = captcha.code.trim();
     captcha.code = '';
@@ -886,7 +965,7 @@ export class CommissionPayoutService {
     account: { id: number; displayName: string; affiliateAlias: string },
     tokenBlock: CommissionPayoutAccountBlock,
   ): Promise<CommissionPayoutAccountBlock> {
-    const login = await this.prisma.commissionPayoutLogin.findUnique({
+    const login = await this.prisma.commissionPayoutLogin.findFirst({
       where: { channelAccountId: account.id },
       select: { channelAccountId: true },
     });
@@ -955,10 +1034,10 @@ export class CommissionPayoutService {
     displayName: string;
     affiliateAlias: string;
   }): Promise<CommissionPayoutAccountBlock | null> {
-    const login = await this.prisma.commissionPayoutLogin.findUnique({
-      where: { channelAccountId: account.id },
-    });
-    if (!login) return null;
+    const logins = await this.payoutLoginsFor(account.id);
+    if (!logins.length) return null;
+    let message = '登录失败';
+    for (const login of logins) {
     try {
       const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
       const token = await signInPartnermaticPortal(login.username, password);
@@ -990,7 +1069,11 @@ export class CommissionPayoutService {
         orderSide: emptyOrderSide(),
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      message = err instanceof Error ? err.message : String(err);
+      continue;
+    }
+    }
+    {
       const previous = await this.prisma.commissionPayoutSnapshot.findFirst({
         where: {
           channelAccountId: account.id,
@@ -1042,11 +1125,11 @@ export class CommissionPayoutService {
       affiliateAlias: string;
     },
   ): Promise<CommissionPayoutAccountBlock | null> {
-    const login = await this.prisma.commissionPayoutLogin.findUnique({
-      where: { channelAccountId: account.id },
-    });
-    if (!login) return null;
+    const logins = await this.payoutLoginsFor(account.id);
+    if (!logins.length) return null;
     const site = NETWORK_V2_PORTALS[code];
+    let message = '登录失败';
+    for (const login of logins) {
     try {
       const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
       const token = await signInNetworkV2Portal(code, login.username, password);
@@ -1078,7 +1161,11 @@ export class CommissionPayoutService {
         orderSide: emptyOrderSide(),
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      message = err instanceof Error ? err.message : String(err);
+      continue;
+    }
+    }
+    {
       const previous = await this.previousPayoutBlock(account, code);
       if (!previous) {
         return {
@@ -1148,22 +1235,16 @@ export class CommissionPayoutService {
     accounts: Array<{ id: number; displayName: string; affiliateAlias: string }>,
   ): Promise<CommissionPayoutAccountBlock | null> {
     let loginAccount: { id: number; displayName: string; affiliateAlias: string } | null = null;
-    let login: { username: string; passwordEnc: string } | null = null;
+    let message = '登录失败';
     for (const account of accounts) {
-      const row = await this.prisma.commissionPayoutLogin.findUnique({
-        where: { channelAccountId: account.id },
-      });
-      if (!row?.username?.trim()) continue;
-      loginAccount = account;
-      login = row;
-      break;
-    }
-    if (!login || !loginAccount) return null;
-
-    try {
+      const rows = await this.payoutLoginsFor(account.id);
+      for (const login of rows) {
+        if (!login.username.trim()) continue;
+        loginAccount = account;
+        try {
       const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
       if (!password) throw new Error('后台密码为空');
-      const session = await signInRewardooPortal(login.username, password, loginAccount.displayName);
+      const session = await signInRewardooPortal(login.username, password, account.displayName);
       const { lines, cards } = await fetchRewardooPortalPayments(session);
       const payments: CommissionPayoutPaymentLine[] = lines.map((line) => ({
         paymentId: line.paymentId,
@@ -1190,8 +1271,13 @@ export class CommissionPayoutService {
         payments,
         orderSide: emptyOrderSide(),
       };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+        } catch (err) {
+          message = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+    if (!loginAccount) return null;
+    {
       const error = `Rewardoo 后台登录失败，在途保持上次结果：${message}`;
       let previous = await this.previousPayoutBlock(loginAccount, 'rewardoo');
       if (!previous) {
@@ -1429,10 +1515,10 @@ export class CommissionPayoutService {
     displayName: string;
     affiliateAlias: string;
   }): Promise<CommissionPayoutAccountBlock | null> {
-    const login = await this.prisma.commissionPayoutLogin.findUnique({
-      where: { channelAccountId: account.id },
-    });
-    if (!login) return null;
+    const logins = await this.payoutLoginsFor(account.id);
+    if (!logins.length) return null;
+    let message = '登录失败';
+    for (const login of logins) {
     try {
       const password = this.crypto.decrypt<{ password?: string }>(login.passwordEnc).password ?? '';
       const token = await signInLinkbuxPortal(login.username, password);
@@ -1463,7 +1549,11 @@ export class CommissionPayoutService {
         orderSide: emptyOrderSide(),
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      message = err instanceof Error ? err.message : String(err);
+      continue;
+    }
+    }
+    {
       const previous = await this.previousPayoutBlock(account, 'linkbux');
       if (!previous) {
         return {
@@ -1860,8 +1950,8 @@ export class CommissionPayoutService {
   }
 
   /**
-   * 保存佣金打款用的联盟后台登录。密码加密后单独存放，不写进渠道 API token。
-   * 密码留空且已有记录时，只更新登录名。
+   * 保存一套联盟后台登录。同一渠道可以有多套。
+   * 登录名已存在时更新这一套；密码留空则保留原密码。新登录名必须带密码。
    */
   async savePayoutLogin(
     user: AuthUser,
@@ -1869,48 +1959,112 @@ export class CommissionPayoutService {
     username: string,
     password: string | undefined,
     queryUserId?: number,
-  ): Promise<{ channelAccountId: number; payoutLoginSaved: boolean; payoutLoginUsername: string }> {
+  ): Promise<PayoutLoginState> {
     const name = username.trim();
     if (!name) throw new BadRequestException('请填写登录名');
     if (name.length > 255) throw new BadRequestException('登录名过长');
-    const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
-    const account = await this.prisma.channelAccount.findFirst({
-      where: { id: channelAccountId, ownerUserId: { in: ownerIds } },
-      select: { id: true },
-    });
-    if (!account) throw new ForbiddenException('无权保存该账号的登录');
-    const existing = await this.prisma.commissionPayoutLogin.findUnique({
-      where: { channelAccountId },
-    });
+    await this.assertPayoutLoginOwner(user, channelAccountId, queryUserId);
+    const rows = await this.payoutLoginsFor(channelAccountId);
+    const existing = rows.find((row) => row.username.trim().toLowerCase() === name.toLowerCase());
     const nextPassword = (password ?? '').trim();
     if (!nextPassword && !existing) throw new BadRequestException('请填写密码');
     const passwordEnc = nextPassword
       ? this.crypto.encrypt({ password: nextPassword })
       : existing!.passwordEnc;
-    await this.prisma.commissionPayoutLogin.upsert({
-      where: { channelAccountId },
-      create: { channelAccountId, username: name, passwordEnc },
-      update: { username: name, passwordEnc },
-    });
-    return { channelAccountId, payoutLoginSaved: true, payoutLoginUsername: name };
+    if (existing) {
+      await this.prisma.commissionPayoutLogin.update({
+        where: { id: existing.id },
+        data: { username: name, passwordEnc },
+      });
+    } else {
+      await this.prisma.commissionPayoutLogin.create({
+        data: { channelAccountId, username: name, passwordEnc },
+      });
+    }
+    return this.payoutLoginState(channelAccountId);
   }
 
   /**
-   * 给打款卡片附上是否已存登录。不读取、不返回密码。
+   * 删除一套已保存的联盟后台登录。只删这一套，不影响同一渠道的其他登录。
+   */
+  async deletePayoutLogin(
+    user: AuthUser,
+    loginId: number,
+    queryUserId?: number,
+  ): Promise<PayoutLoginState> {
+    if (!Number.isInteger(loginId) || loginId <= 0) {
+      throw new BadRequestException('没有这条登录');
+    }
+    const row = await this.prisma.commissionPayoutLogin.findUnique({ where: { id: loginId } });
+    if (!row) throw new BadRequestException('没有这条登录');
+    await this.assertPayoutLoginOwner(user, row.channelAccountId, queryUserId);
+    await this.prisma.commissionPayoutLogin.delete({ where: { id: loginId } });
+    return this.payoutLoginState(row.channelAccountId);
+  }
+
+  /**
+   * 给打款卡片附上已保存的登录列表。不读取、不返回密码。
    */
   private async attachPayoutLogins(blocks: CommissionPayoutAccountBlock[]): Promise<void> {
     const ids = blocks.map((block) => block.channelAccountId);
     if (!ids.length) return;
     const rows = await this.prisma.commissionPayoutLogin.findMany({
       where: { channelAccountId: { in: ids } },
-      select: { channelAccountId: true, username: true },
+      select: { id: true, channelAccountId: true, username: true },
+      orderBy: { id: 'asc' },
     });
-    const byId = new Map(rows.map((row) => [row.channelAccountId, row.username]));
-    for (const block of blocks) {
-      const name = byId.get(block.channelAccountId);
-      block.payoutLoginSaved = Boolean(name);
-      block.payoutLoginUsername = name ?? '';
+    const byId = new Map<number, PayoutLoginSummary[]>();
+    for (const row of rows) {
+      const list = byId.get(row.channelAccountId) ?? [];
+      list.push({ id: row.id, username: row.username });
+      byId.set(row.channelAccountId, list);
     }
+    for (const block of blocks) {
+      const list = byId.get(block.channelAccountId) ?? [];
+      block.payoutLogins = list;
+      block.payoutLoginSaved = list.length > 0;
+      block.payoutLoginUsername = list.map((item) => item.username).join('、');
+    }
+  }
+
+  /**
+   * 一个渠道下已保存的登录，按保存先后。
+   */
+  private payoutLoginsFor(channelAccountId: number) {
+    return this.prisma.commissionPayoutLogin.findMany({
+      where: { channelAccountId },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  /**
+   * 下发给页面的登录列表。不含密码。
+   */
+  private async payoutLoginState(channelAccountId: number): Promise<PayoutLoginState> {
+    const rows = await this.payoutLoginsFor(channelAccountId);
+    const payoutLogins = rows.map((row) => ({ id: row.id, username: row.username }));
+    return {
+      channelAccountId,
+      payoutLoginSaved: payoutLogins.length > 0,
+      payoutLoginUsername: payoutLogins.map((item) => item.username).join('、'),
+      payoutLogins,
+    };
+  }
+
+  /**
+   * 当前用户是否能改这个渠道账号的后台登录。
+   */
+  private async assertPayoutLoginOwner(
+    user: AuthUser,
+    channelAccountId: number,
+    queryUserId?: number,
+  ): Promise<void> {
+    const ownerIds = await this.resolveOwnerUserIds(user, queryUserId);
+    const account = await this.prisma.channelAccount.findFirst({
+      where: { id: channelAccountId, ownerUserId: { in: ownerIds } },
+      select: { id: true },
+    });
+    if (!account) throw new ForbiddenException('无权修改该账号的登录');
   }
 
   private async resolveOwnerUserIds(user: AuthUser, queryUserId?: number): Promise<number[]> {

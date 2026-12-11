@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {
+  cookieScope,
+  cookieScopeMatches,
   isRewardooPortalOpen,
   parseRewardooPortalPayload,
   parseRewardooPortalSiteOptions,
@@ -109,6 +111,19 @@ function runTests() {
     data: [{ site_name: 'storyunfolded', url: 'https://www.rewardoo.com/storyunfolded' }],
   });
   assert.equal(pickRewardooPortalSite(named, 'storyunfolded'), 'storyunfolded');
+  assert.equal(
+    cookieScope(
+      'https://account.rewardoo.com/api',
+      'monarch-admin-token=abc; Domain=.rewardoo.com; Path=/',
+    ),
+    '.rewardoo.com',
+  );
+  assert.equal(
+    cookieScope('https://account.rewardoo.com/api', '__Host-st=abc; Path=/; Secure'),
+    'account.rewardoo.com',
+  );
+  assert.equal(cookieScopeMatches('www.rewardoo.com', '.rewardoo.com'), true);
+  assert.equal(cookieScopeMatches('www.rewardoo.com', 'account.rewardoo.com'), false);
 
   console.log('rewardoo-portal.test.ts: ok');
 }

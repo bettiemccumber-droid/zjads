@@ -7,6 +7,7 @@ import {
   Empty,
   Input,
   Modal,
+  Popconfirm,
   Row,
   Select,
   Space,
@@ -50,6 +51,19 @@ interface AccountBlock {
   note?: string;
   payoutLoginSaved?: boolean;
   payoutLoginUsername?: string;
+  payoutLogins?: SavedPayoutLogin[];
+}
+
+interface SavedPayoutLogin {
+  id: number;
+  username: string;
+}
+
+interface PayoutLoginState {
+  channelAccountId: number;
+  payoutLoginSaved: boolean;
+  payoutLoginUsername: string;
+  payoutLogins: SavedPayoutLogin[];
 }
 
 interface PayoutOverview {
@@ -436,6 +450,7 @@ export default function CommissionPayoutPage() {
                                       ...item,
                                       payoutLoginSaved: saved.payoutLoginSaved,
                                       payoutLoginUsername: saved.payoutLoginUsername,
+                                      payoutLogins: saved.payoutLogins,
                                     }
                                   : item,
                               ),
@@ -525,54 +540,82 @@ function AccountSection(props: {
   loginNamePlaceholder?: string;
   monthFilter?: string;
   userId?: string;
-  onLoginSaved: (saved: {
-    channelAccountId: number;
-    payoutLoginSaved: boolean;
-    payoutLoginUsername: string;
-  }) => void;
+  onLoginSaved: (saved: PayoutLoginState) => void;
 }) {
   const { account, monthFilter } = props;
-  const [loginName, setLoginName] = useState(account.payoutLoginUsername ?? '');
+  const [logins, setLogins] = useState<SavedPayoutLogin[]>(account.payoutLogins ?? []);
+  const [loginName, setLoginName] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [savingLogin, setSavingLogin] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useEffect(() => {
-    setLoginName(account.payoutLoginUsername ?? '');
-  }, [account.channelAccountId, account.payoutLoginUsername]);
+    setLogins(account.payoutLogins ?? []);
+  }, [account.channelAccountId, account.payoutLogins]);
 
   /**
-   * 保存联盟后台登录。密码留空则不覆盖已保存的密码。
+   * 接口错误文案。没有则用默认提示。
+   */
+  function loginErrorText(error: unknown, fallback: string): string {
+    const raw =
+      typeof error === 'object' && error && 'response' in error
+        ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+        : undefined;
+    return typeof raw === 'string' && raw ? raw : fallback;
+  }
+
+  /**
+   * 再保存一套登录。登录名已存在时更新这一套，密码留空则不改原密码。
    */
   async function saveLogin() {
     setSavingLogin(true);
     try {
-      const { data: res } = await api.put<
-        ApiResult<{
-          channelAccountId: number;
-          payoutLoginSaved: boolean;
-          payoutLoginUsername: string;
-        }>
-      >('/reports/commission-payout/login', {
-        channelAccountId: account.channelAccountId,
-        username: loginName,
-        password: loginPassword,
-        userId: props.userId,
-      });
+      const { data: res } = await api.put<ApiResult<PayoutLoginState>>(
+        '/reports/commission-payout/login',
+        {
+          channelAccountId: account.channelAccountId,
+          username: loginName,
+          password: loginPassword,
+          userId: props.userId,
+        },
+      );
       if (!res.success) {
         message.error(res.message || '保存登录失败');
         return;
       }
+      setLogins(res.data.payoutLogins ?? []);
+      setLoginName('');
       setLoginPassword('');
       props.onLoginSaved(res.data);
       message.success('已保存联盟后台登录');
     } catch (error) {
-      const raw =
-        typeof error === 'object' && error && 'response' in error
-          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
-          : undefined;
-      message.error(typeof raw === 'string' && raw ? raw : '保存登录失败');
+      message.error(loginErrorText(error, '保存登录失败'));
     } finally {
       setSavingLogin(false);
+    }
+  }
+
+  /**
+   * 删除一套已保存的登录。
+   */
+  async function deleteLogin(id: number) {
+    setDeletingId(id);
+    try {
+      const { data: res } = await api.delete<ApiResult<PayoutLoginState>>(
+        `/reports/commission-payout/login/${id}`,
+        { params: props.userId ? { userId: props.userId } : undefined },
+      );
+      if (!res.success) {
+        message.error(res.message || '删除登录失败');
+        return;
+      }
+      setLogins(res.data.payoutLogins ?? []);
+      props.onLoginSaved(res.data);
+      message.success('已删除这套登录');
+    } catch (error) {
+      message.error(loginErrorText(error, '删除登录失败'));
+    } finally {
+      setDeletingId(null);
     }
   }
   return (
@@ -621,12 +664,43 @@ function AccountSection(props: {
           />
         ) : null}
 
-        <Space wrap style={{ marginBottom: 16 }} align="end">
-          <div>
-            <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginBottom: 4 }}>
-              联盟后台登录
-              {account.payoutLoginSaved ? ` · 已保存 ${account.payoutLoginUsername}` : ' · 未保存'}
+        <div style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginBottom: 8 }}>
+            联盟后台登录
+            {logins.length ? ` · 已保存 ${logins.length} 个` : ' · 未保存'}
+          </div>
+          {logins.length ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              {logins.map((login) => (
+                <span
+                  key={login.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    padding: '2px 4px 2px 10px',
+                    border: '1px solid rgba(0,0,0,0.08)',
+                    borderRadius: 6,
+                    background: '#fafafa',
+                  }}
+                >
+                  <span>{login.username}</span>
+                  <Popconfirm
+                    title={`删除 ${login.username}？`}
+                    okText="删除"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => deleteLogin(login.id)}
+                  >
+                    <Button type="link" size="small" danger loading={deletingId === login.id}>
+                      删除
+                    </Button>
+                  </Popconfirm>
+                </span>
+              ))}
             </div>
+          ) : null}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <Input
               value={loginName}
               placeholder={props.loginNamePlaceholder ?? '登录名'}
@@ -634,23 +708,23 @@ function AccountSection(props: {
               style={{ width: 220 }}
               onChange={(event) => setLoginName(event.target.value)}
             />
-            {props.loginNamePlaceholder === '邮箱' ? (
-              <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginTop: 4 }}>
-                填邮箱。一个邮箱有多个站点时，按这个渠道的账号名进入。
-              </div>
-            ) : null}
+            <Input.Password
+              value={loginPassword}
+              placeholder="密码"
+              autoComplete="new-password"
+              style={{ width: 180 }}
+              onChange={(event) => setLoginPassword(event.target.value)}
+            />
+            <Button loading={savingLogin} onClick={() => void saveLogin()}>
+              {logins.length ? '添加登录' : '保存登录'}
+            </Button>
           </div>
-          <Input.Password
-            value={loginPassword}
-            placeholder={account.payoutLoginSaved ? '不修改请留空' : '密码'}
-            autoComplete="new-password"
-            style={{ width: 200 }}
-            onChange={(event) => setLoginPassword(event.target.value)}
-          />
-          <Button loading={savingLogin} onClick={() => void saveLogin()}>
-            保存登录
-          </Button>
-        </Space>
+          <div style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)', marginTop: 6 }}>
+            {props.loginNamePlaceholder === '邮箱'
+              ? '可以保存多个邮箱。一个邮箱有多个站点时，按这个渠道的账号名进入。同一邮箱再保存会更新密码，留空则不改。'
+              : '可以保存多个登录。同一登录名再保存会更新密码，留空则不改。'}
+          </div>
+        </div>
 
         <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
           <Col xs={12} sm={8}>

@@ -191,9 +191,17 @@ export class SettlementFromPayoutSnapshotService {
       ? await this.prisma.commissionPayoutLogin.findMany({
           where: { channelAccountId: { in: accountIds } },
           select: { channelAccountId: true, username: true },
+          orderBy: { id: 'asc' },
         })
       : [];
-    const loginByAccount = new Map(logins.map((login) => [login.channelAccountId, login.username]));
+    const loginByAccount = new Map<number, string>();
+    for (const login of logins) {
+      const prev = loginByAccount.get(login.channelAccountId);
+      loginByAccount.set(
+        login.channelAccountId,
+        prev ? `${prev}、${login.username}` : login.username,
+      );
+    }
     const receivableBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const actualBatch: Record<string, { usdH1: number; usdH2: number }> = {};
     const synced: PayoutSnapshotImportLine[] = [];

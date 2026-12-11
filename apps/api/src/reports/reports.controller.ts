@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { UserRole } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -298,6 +298,19 @@ export class ReportsController {
         queryUserId,
       ),
     );
+  }
+
+  /**
+   * 删除一套已保存的联盟后台登录。
+   */
+  @Delete('commission-payout/login/:id')
+  async deleteCommissionPayoutLogin(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Query('userId') userId?: string,
+  ) {
+    const queryUserId = userId ? parseInt(userId, 10) : undefined;
+    return ok(await this.commissionPayout.deletePayoutLogin(user, parseInt(id, 10), queryUserId));
   }
 
   @Post('commission-payout/sync-all')

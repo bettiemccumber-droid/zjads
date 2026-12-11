@@ -357,12 +357,14 @@ model CommissionPayoutSnapshot {
  */
 model CommissionPayoutLogin {
   id               Int      @id @default(autoincrement())
-  channelAccountId Int      @unique @map("channel_account_id")
+  channelAccountId Int      @map("channel_account_id")
   username         String   @db.VarChar(255)
   passwordEnc      String   @map("password_enc") @db.Text
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
+  @@unique([channelAccountId, username])
+  @@index([channelAccountId])
   @@map("commission_payout_logins")
 }
 

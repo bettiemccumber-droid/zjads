@@ -375,15 +375,65 @@ function buildPromotionAssetOperations(input: {
   ];
 }
 
+/**
+ * Google 促销附加信息接受的语言。
+ * 广告语言可以用 pt-BR、zh，促销只认这张表里的写法。
+ */
+const PROMOTION_LANGUAGE_CODES = new Set([
+  'ar', 'bg', 'ca', 'cs', 'da', 'de', 'el', 'en', 'es', 'et', 'fi', 'fr',
+  'hi', 'hr', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'ms', 'nl', 'no',
+  'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sr', 'sv', 'th', 'tr', 'uk', 'vi',
+  'zh-CN', 'zh-TW',
+]);
+
+/** 常见广告语言代码 → 促销语言代码。 */
+const PROMOTION_LANGUAGE_ALIASES: Record<string, string> = {
+  'pt-br': 'pt',
+  'pt-pt': 'pt',
+  'en-us': 'en',
+  'en-gb': 'en',
+  'en-au': 'en',
+  'es-mx': 'es',
+  'es-419': 'es',
+  'fr-ca': 'fr',
+  'fr-be': 'fr',
+  zh: 'zh-CN',
+  'zh-hans': 'zh-CN',
+  'zh-sg': 'zh-CN',
+  'zh-hant': 'zh-TW',
+  'zh-hk': 'zh-TW',
+  'zh-mo': 'zh-TW',
+  nb: 'no',
+  nn: 'no',
+};
+
+/**
+ * 把广告语言收成促销附加信息能用的代码。
+ * 收不进去时返回空字符串，调用方不要再带这条促销。
+ */
+export function promotionLanguageCode(raw: string): string {
+  const text = raw.trim().replace(/_/g, '-');
+  if (!text) return '';
+  const key = text.toLowerCase();
+  const aliased = PROMOTION_LANGUAGE_ALIASES[key];
+  if (aliased) return aliased;
+  const known = [...PROMOTION_LANGUAGE_CODES].find((code) => code.toLowerCase() === key);
+  if (known) return known;
+  const base = key.split('-')[0];
+  return PROMOTION_LANGUAGE_CODES.has(base) ? base : '';
+}
+
 function toGooglePromotionAsset(
   asset: AdPromotionAsset,
   draft: AdDraft,
 ): Record<string, unknown> | null {
   const promotionTarget = asset.promotionTarget?.trim();
   if (!promotionTarget) return null;
+  const languageCode = promotionLanguageCode(asset.languageCode || draft.languageCode || 'en');
+  if (!languageCode) return null;
   const body: Record<string, unknown> = {
     promotionTarget,
-    languageCode: (asset.languageCode || draft.languageCode || 'en').replace(/_/g, '-'),
+    languageCode,
   };
   if (asset.discountType === 'PERCENT') {
     const percent = Number(asset.percentOff);

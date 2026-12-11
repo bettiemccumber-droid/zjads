@@ -3,6 +3,7 @@ import {
   buildAttachCampaignImagePayload,
   buildCreateCampaignPayload,
   describeMediaAttachResult,
+  promotionLanguageCode,
 } from './mutate-payload';
 import {
   affiliateKeywordDensity,
@@ -51,6 +52,30 @@ const withVerifiedSitelinks = <T extends { sitelinks: Array<{ verified: boolean 
 });
 
 assert.deepStrictEqual(validateDraft(withVerifiedSitelinks(draft)), []);
+assert.strictEqual(promotionLanguageCode('pt-BR'), 'pt');
+assert.strictEqual(promotionLanguageCode('zh_TW'), 'zh-TW');
+assert.strictEqual(promotionLanguageCode('zh'), 'zh-CN');
+assert.strictEqual(promotionLanguageCode('vi'), 'vi');
+assert.strictEqual(promotionLanguageCode('bn'), '');
+const promotionDraft = {
+  ...draft,
+  languageCode: 'pt-BR',
+  promotionAsset: {
+    enabled: true,
+    promotionTarget: 'sale',
+    discountType: 'PERCENT' as const,
+    percentOff: 20,
+    languageCode: 'pt-BR',
+    finalUrl: draft.merchantUrl,
+  },
+};
+const promotionOps = buildCreateCampaignPayload({
+  customerId: '130-512-5178',
+  campaignName: 'promo',
+  draft: promotionDraft,
+}).mutateOperations as Array<Record<string, { create?: { promotionAsset?: { languageCode?: string } } }>>;
+const promotionAsset = promotionOps.find((item) => item.assetOperation?.create?.promotionAsset);
+assert.strictEqual(promotionAsset?.assetOperation.create?.promotionAsset?.languageCode, 'pt');
 assert.strictEqual(usdToMicros('3.00'), '3000000');
 assert.strictEqual(usdToMicros('0.50'), '500000');
 assert.strictEqual(

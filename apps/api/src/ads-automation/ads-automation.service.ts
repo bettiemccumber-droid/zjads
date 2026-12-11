@@ -388,6 +388,7 @@ export class AdsAutomationService implements OnModuleInit {
     if (liveConnections.length) return this.liveAccountBoard(liveConnections);
     const registered = new Map<string, {
       mccCustomerId: string;
+      descriptiveName: string;
       googleStatus: string;
       availability: string;
       activeCampaignCount: number;
@@ -397,6 +398,7 @@ export class AdsAutomationService implements OnModuleInit {
       for (const customer of connection.customers) {
         registered.set(digits(customer.customerId), {
           mccCustomerId: connection.mccCustomerId,
+          descriptiveName: customer.descriptiveName,
           googleStatus: customer.googleStatus,
           availability: customer.availability,
           activeCampaignCount: customer.activeCampaignCount,
@@ -454,6 +456,7 @@ export class AdsAutomationService implements OnModuleInit {
         id: customerId,
         mccCustomerId: saved?.mccCustomerId ?? '',
         mccLabel: linkedName || onlySourceName,
+        descriptiveName: saved?.descriptiveName ?? '',
         customerId,
         googleStatus: saved?.googleStatus ?? 'UNKNOWN',
         availability: saved?.availability ?? 'unknown',
@@ -2583,6 +2586,7 @@ export class AdsAutomationService implements OnModuleInit {
     loginCustomerId: string;
     customers: Array<{
       customerId: string;
+      descriptiveName?: string;
       googleStatus: string;
       availability: string;
       verificationStatus?: string;
@@ -2597,6 +2601,7 @@ export class AdsAutomationService implements OnModuleInit {
         id: customerId,
         mccCustomerId: connection.mccCustomerId,
         mccLabel: connection.mccCustomerId,
+        descriptiveName: customer.descriptiveName?.trim() ?? '',
         customerId,
         googleStatus: customer.googleStatus,
         verificationStatus,
@@ -2735,6 +2740,7 @@ export class AdsAutomationService implements OnModuleInit {
         create: {
           connectionId: connection.id,
           customerId: child.customerId,
+          descriptiveName: child.descriptiveName,
           googleStatus: child.googleStatus,
           availability,
           verificationStatus,
@@ -2743,6 +2749,7 @@ export class AdsAutomationService implements OnModuleInit {
           activeCampaignCount,
         },
         update: {
+          descriptiveName: child.descriptiveName,
           googleStatus: child.googleStatus,
           availability,
           verificationStatus,

@@ -587,6 +587,8 @@ model GoogleAdsCustomer {
   id                   Int      @id @default(autoincrement())
   connectionId         Int      @map("connection_id")
   customerId           String   @map("customer_id") @db.VarChar(16)
+  /// Google Ads 子账号名称。空字符串表示还没同步到或账号未命名。
+  descriptiveName      String   @default("") @map("descriptive_name") @db.VarChar(255)
   googleStatus         String   @default("ENABLED") @map("google_status") @db.VarChar(32)
   availability         String   @default("available") @db.VarChar(32)
   /// NOT_REQUIRED / SUCCESS / PENDING_USER_ACTION / PENDING_REVIEW / FAILURE / UNKNOWN

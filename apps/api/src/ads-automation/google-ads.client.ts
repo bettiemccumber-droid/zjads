@@ -24,6 +24,8 @@ export interface GoogleAdsCredentials {
 
 export interface GoogleChildAccount {
   customerId: string;
+  /** Google Ads 子账号名称。没有时为空字符串。 */
+  descriptiveName: string;
   googleStatus: string;
   currencyCode: string;
   timeZone: string;
@@ -341,8 +343,10 @@ export function parseChildAccounts(results: unknown[]): GoogleChildAccount[] {
     if (client.manager === true) continue;
     const customerId = customerIdFrom(client.clientCustomer) || digitsOnly(String(client.id ?? ''));
     if (customerId.length < 6) continue;
+    const descriptiveName = typeof client.descriptiveName === 'string' ? client.descriptiveName.trim() : '';
     accounts.push({
       customerId,
+      descriptiveName: descriptiveName.slice(0, 255),
       googleStatus: typeof client.status === 'string' ? client.status : 'UNKNOWN',
       currencyCode: typeof client.currencyCode === 'string' ? client.currencyCode : '',
       timeZone: typeof client.timeZone === 'string' ? client.timeZone : '',
@@ -361,7 +365,7 @@ export class GoogleAdsClient {
 
   async listChildAccounts(credentials: GoogleAdsCredentials): Promise<GoogleChildAccount[]> {
     const query = [
-      'SELECT customer_client.client_customer, customer_client.id, customer_client.status,',
+      'SELECT customer_client.client_customer, customer_client.id, customer_client.descriptive_name, customer_client.status,',
       'customer_client.currency_code, customer_client.time_zone, customer_client.manager, customer_client.level',
       'FROM customer_client',
       'WHERE customer_client.level <= 1',

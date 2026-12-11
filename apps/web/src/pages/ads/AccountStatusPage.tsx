@@ -10,6 +10,7 @@ interface AccountRow {
   mccCustomerId: string;
   mccLabel: string;
   customerId: string;
+  descriptiveName?: string;
   googleStatus: string;
   verificationStatus?: string;
   availability: string;
@@ -80,6 +81,33 @@ function isAbnormal(row: AccountRow) {
   );
 }
 
+/** 账户列表可以筛的一类状态。all 表示不按状态收窄。 */
+type AccountStatusFilter =
+  | 'all'
+  | 'idle'
+  | 'occupied'
+  | 'disabled'
+  | 'enabled'
+  | 'suspended'
+  | 'closed'
+  | 'pending-verify'
+  | 'manual-verify'
+  | 'verify-failed';
+
+/**
+ * 按可用性、Google 状态或客户验证判断这一行是否留下。
+ */
+function matchesStatusFilter(row: AccountRow, filter: AccountStatusFilter) {
+  if (filter === 'all') return true;
+  if (filter === 'idle' || filter === 'occupied' || filter === 'disabled') return row.availability === filter;
+  if (filter === 'enabled') return row.googleStatus === 'ENABLED';
+  if (filter === 'suspended') return row.googleStatus === 'SUSPENDED';
+  if (filter === 'closed') return row.googleStatus === 'CANCELED' || row.googleStatus === 'CLOSED';
+  if (filter === 'pending-verify') return row.verificationStatus === 'PENDING_USER_ACTION';
+  if (filter === 'manual-verify') return row.verificationStatus === 'API_UNAVAILABLE';
+  return row.verificationStatus === 'FAILURE';
+}
+
 function digitsOnly(value: string) {
   return value.replace(/\D/g, '');
 }
@@ -97,6 +125,7 @@ export default function AccountStatusPage() {
   const [setup, setSetup] = useState<AdsSetup | null>(null);
   const [keyword, setKeyword] = useState('');
   const [mccFilter, setMccFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<AccountStatusFilter>('all');
   const [abnormalOnly, setAbnormalOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -138,14 +167,16 @@ export default function AccountStatusPage() {
     const query = keyword.trim().toLowerCase();
     return board.rows.filter((row) => {
       if (mccFilter !== 'all' && row.mccCustomerId !== mccFilter) return false;
+      if (!matchesStatusFilter(row, statusFilter)) return false;
       if (abnormalOnly && !isAbnormal(row)) return false;
       if (!query) return true;
       const owner = (user?.username ?? '').toLowerCase();
       const cid = formatCustomerId(row.customerId).toLowerCase();
       const mcc = (row.mccLabel || row.mccCustomerId).toLowerCase();
-      return cid.includes(query) || row.customerId.includes(query) || mcc.includes(query) || owner.includes(query);
+      const name = (row.descriptiveName ?? '').toLowerCase();
+      return cid.includes(query) || row.customerId.includes(query) || mcc.includes(query) || name.includes(query) || owner.includes(query);
     });
-  }, [abnormalOnly, board.rows, keyword, mccFilter, user?.username]);
+  }, [abnormalOnly, board.rows, keyword, mccFilter, statusFilter, user?.username]);
 
   const filteredSummary = useMemo(() => ({
     total: filteredRows.length,
@@ -468,6 +499,38 @@ export default function AccountStatusPage() {
               ...mccOptions.map((id) => ({ value: id, label: formatCustomerId(id) })),
             ]}
           />
+          <Select<AccountStatusFilter>
+            style={{ width: 160 }}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: 'all', label: '全部状态' },
+              {
+                label: '可用性',
+                options: [
+                  { value: 'idle', label: '空闲' },
+                  { value: 'occupied', label: '占用' },
+                  { value: 'disabled', label: '禁用' },
+                ],
+              },
+              {
+                label: 'Google 状态',
+                options: [
+                  { value: 'enabled', label: '已启用' },
+                  { value: 'suspended', label: '已暂停' },
+                  { value: 'closed', label: '已取消/关闭' },
+                ],
+              },
+              {
+                label: '客户验证',
+                options: [
+                  { value: 'pending-verify', label: '待验证' },
+                  { value: 'manual-verify', label: '需人工标记' },
+                  { value: 'verify-failed', label: '验证失败' },
+                ],
+              },
+            ]}
+          />
           <Input.Search
             allowClear
             placeholder="CID / MCC / 归属人"
@@ -502,6 +565,11 @@ export default function AccountStatusPage() {
             },
             { title: '归属人', render: () => user?.username || '—' },
             { title: '账户 CID', dataIndex: 'customerId', render: (value: string) => formatCustomerId(value) },
+            {
+              title: '账号名称',
+              dataIndex: 'descriptiveName',
+              render: (value: string | undefined) => value?.trim() || '—',
+            },
             {
               title: 'Google 状态',
               dataIndex: 'googleStatus',

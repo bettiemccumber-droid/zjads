@@ -18,11 +18,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, type ApiResult } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { parseScopedViewUserId } from '../../utils/team-scope.util';
-import {
-  adminDefaultDateRange,
-  employeeDefaultDateRange,
-  lastNDaysToYesterday,
-} from '../../utils/date-range.util';
+import { lastNDaysToYesterday } from '../../utils/date-range.util';
 import './chargeback-merchants.css';
 
 const { RangePicker } = DatePicker;
@@ -49,11 +45,23 @@ interface EmployeeOption {
   username: string;
 }
 
+/** 拒付商家默认回溯天数（含昨天） */
+const DEFAULT_LOOKBACK_DAYS = 90;
+/** 拒付商家默认拒付率阈值（%）。商家选取的拒付率标红与此一致。 */
+export const DEFAULT_REJECTION_THRESHOLD = 20;
+
 const DATE_PRESETS: { label: string; days: number }[] = [
   { label: '近7天', days: 7 },
   { label: '近30天', days: 30 },
   { label: '近90天', days: 90 },
 ];
+
+/**
+ * 拒付商家默认日期：近 90 天，截止昨天。
+ */
+function defaultChargebackRange(): [Dayjs, Dayjs] {
+  return lastNDaysToYesterday(DEFAULT_LOOKBACK_DAYS);
+}
 
 const PLATFORM_SHORT: Record<string, string> = {
   partnermatic: 'PM',
@@ -141,15 +149,13 @@ export default function ChargebackMerchantsPage() {
   const [searchParams] = useSearchParams();
   const scopedMemberId = parseScopedViewUserId(user, isAdmin, searchParams.get('userId'));
 
-  const [range, setRange] = useState<[Dayjs, Dayjs]>(() =>
-    isAdmin ? adminDefaultDateRange() : employeeDefaultDateRange(),
-  );
+  const [range, setRange] = useState<[Dayjs, Dayjs]>(defaultChargebackRange);
   const [draftRange, setDraftRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [platformFilter, setPlatformFilter] = useState<string>('all');
   const [merchantSearch, setMerchantSearch] = useState('');
   const [draftSearch, setDraftSearch] = useState('');
-  const [rejectionThreshold, setRejectionThreshold] = useState(0);
-  const [draftThreshold, setDraftThreshold] = useState(0);
+  const [rejectionThreshold, setRejectionThreshold] = useState(DEFAULT_REJECTION_THRESHOLD);
+  const [draftThreshold, setDraftThreshold] = useState(DEFAULT_REJECTION_THRESHOLD);
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<SettlementRow[]>([]);
   const [scopeUserId, setScopeUserId] = useState<number | null>(null);
@@ -325,15 +331,20 @@ export default function ChargebackMerchantsPage() {
   };
 
   const resetFilters = () => {
-    const defaultRange = isAdmin ? adminDefaultDateRange() : employeeDefaultDateRange();
     setDraftRange(null);
-    setRange(defaultRange);
+    setRange(defaultChargebackRange());
     setDraftSearch('');
     setMerchantSearch('');
-    setDraftThreshold(0);
-    setRejectionThreshold(0);
+    setDraftThreshold(DEFAULT_REJECTION_THRESHOLD);
+    setRejectionThreshold(DEFAULT_REJECTION_THRESHOLD);
     setPlatformFilter('all');
   };
+
+  const shownRange = draftRange ?? range;
+  const activePresetDays = DATE_PRESETS.find((preset) => {
+    const [start, end] = lastNDaysToYesterday(preset.days);
+    return shownRange[0].isSame(start, 'day') && shownRange[1].isSame(end, 'day');
+  })?.days;
 
   const columns: ColumnsType<SettlementRow> = [
     {
@@ -455,7 +466,12 @@ export default function ChargebackMerchantsPage() {
             onChange={(v) => v && setDraftRange(v as [Dayjs, Dayjs])}
           />
           {DATE_PRESETS.map((p) => (
-            <Button key={p.days} size="small" onClick={() => setDraftRange(lastNDaysToYesterday(p.days))}>
+            <Button
+              key={p.days}
+              size="small"
+              type={activePresetDays === p.days ? 'primary' : 'default'}
+              onClick={() => setDraftRange(lastNDaysToYesterday(p.days))}
+            >
               {p.label}
             </Button>
           ))}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, DatePicker, Empty, Select, Space, Spin, message } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { ArrowDownOutlined, ArrowUpOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api, type ApiResult } from '../../api/client';
 import { exportSettlementYearlyExcel } from '../../utils/exportSettlementYearly';
 
@@ -168,23 +168,6 @@ export default function SettlementReportYearlyPanel({
   const yearProfitUsd = yearTotal ? profitUsd(yearTotal) : 0;
   const yearProfitCny = yearProfitUsd * rate;
 
-  /**
-   * 广告费相对上月的涨跌。花费上升用红色，下降用绿色。
-   */
-  const renderSpend = (value: number, previous: number | null) => {
-    let trend: 'up' | 'down' | null = null;
-    if (previous != null && Math.abs(value - previous) >= 0.005) {
-      trend = value > previous ? 'up' : 'down';
-    }
-    return (
-      <span className="sr-year-trend">
-        {trend === 'up' ? <ArrowUpOutlined className="sr-year-trend-up" /> : null}
-        {trend === 'down' ? <ArrowDownOutlined className="sr-year-trend-down" /> : null}
-        <span className={toneClass(value, 'cost')}>{moneyUsd(value)}</span>
-      </span>
-    );
-  };
-
   const renderMoney = (value: number, tone: 'cost' | 'book' | 'in' | 'profit', asCny = false) => (
     <span className={toneClass(value, tone)}>{asCny ? moneyCnyAmount(value) : moneyUsd(value)}</span>
   );
@@ -241,6 +224,12 @@ export default function SettlementReportYearlyPanel({
                 </div>
               </div>
               <div className="sr-year-kpi">
+                <div className="sr-year-kpi-label">失效佣金 ($)</div>
+                <div className={`sr-year-kpi-value ${toneClass(yearTotal.rejectedCommissionUsd, 'cost')}`}>
+                  {moneyUsd(yearTotal.rejectedCommissionUsd)}
+                </div>
+              </div>
+              <div className="sr-year-kpi">
                 <div className="sr-year-kpi-label">实收佣金 ($)</div>
                 <div className={`sr-year-kpi-value ${toneClass(yearTotal.actualCommissionUsd, 'in')}`}>
                   {moneyUsd(yearTotal.actualCommissionUsd)}
@@ -276,13 +265,12 @@ export default function SettlementReportYearlyPanel({
                 </tr>
               </thead>
               <tbody>
-                {months.map((row, index) => {
-                  const prev = index > 0 ? months[index - 1].adSpendUsd : null;
+                {months.map((row) => {
                   const rowProfitCny = profitUsd(row) * rate;
                   return (
                     <tr key={row.month}>
                       <td className="sr-year-month">{monthLabel(row.month)}</td>
-                      <td align="right">{renderSpend(row.adSpendUsd, prev)}</td>
+                      <td align="right">{renderMoney(row.adSpendUsd, 'cost')}</td>
                       <td align="right">{renderMoney(row.adSpendUsd * rate, 'cost', true)}</td>
                       <td align="right">{renderMoney(row.bookCommissionUsd, 'book')}</td>
                       <td align="right">{renderMoney(row.rejectedCommissionUsd, 'cost')}</td>
@@ -319,7 +307,7 @@ export default function SettlementReportYearlyPanel({
             </table>
           </div>
           <p className="sr-year-foot">
-            可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。广告费箭头相对上月，花费上升为红，下降为绿。
+            可分配利润 = 实收佣金 − 广告费。人民币按页头汇率折算。
           </p>
         </Spin>
       </div>

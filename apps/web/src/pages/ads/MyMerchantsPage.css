@@ -660,6 +660,10 @@
   background: #fff1f0;
 }
 
+.merchant-table tr.merchant-row--violation > td {
+  background: #fff8f7;
+}
+
 .promo-nodes {
   display: flex;
   flex-wrap: nowrap;

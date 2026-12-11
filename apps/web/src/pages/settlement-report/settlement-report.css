@@ -680,7 +680,7 @@
 
 .sr-year-kpis {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 12px;
   padding: 14px 18px 6px;
 }
@@ -785,23 +785,6 @@
 .sr-year-page .sr-year-profit-neg {
   color: #e15b64;
   font-weight: 600;
-}
-
-.sr-year-page .sr-year-trend {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-}
-
-.sr-year-page .sr-year-trend-up {
-  color: #e15b64;
-  font-size: 11px;
-}
-
-.sr-year-page .sr-year-trend-down {
-  color: #2f9e62;
-  font-size: 11px;
 }
 
 .sr-year-foot {

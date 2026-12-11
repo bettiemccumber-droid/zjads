@@ -19,7 +19,7 @@ import { api, type ApiResult } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { parseScopedViewUserId } from '../../utils/team-scope.util';
 import { lastNDaysToYesterday } from '../../utils/date-range.util';
-import { OPS_PLATFORM_SHORT, opsPlatformShort } from '../../utils/opsPlatform';
+import { OPS_PLATFORM_SHORT, normalizeOpsPlatform, opsPlatformShort } from '../../utils/opsPlatform';
 import {
   AD_COUNTRY_OPTIONS,
   AD_LANGUAGE_OPTIONS,
@@ -30,7 +30,7 @@ import {
   saveAdSettings,
   type AdLaunchSettings,
 } from './ad-launch-settings';
-import ChargebackMerchantsPage from '../merchant-hub/ChargebackMerchantsPage';
+import ChargebackMerchantsPage, { DEFAULT_REJECTION_THRESHOLD } from '../merchant-hub/ChargebackMerchantsPage';
 import PersonaLibraryModal, { fetchPersonaSummary } from './PersonaLibraryModal';
 import './MyMerchantsPage.css';
 
@@ -259,7 +259,7 @@ function SettlementInsight({ rows, empty }: { rows: SettlementRow[]; empty: stri
           title: '拒付率',
           dataIndex: 'rejectionRate',
           width: 90,
-          render: (value: number) => percentCell(value, value >= 25),
+          render: (value: number) => percentCell(value, value >= DEFAULT_REJECTION_THRESHOLD),
         },
       ]}
     />
@@ -354,6 +354,18 @@ function opsDateText(value?: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+/**
+ * 选取表上的违规提示。不拦截领取，只标出名单里的商家。
+ */
+function ViolationBadge({ note }: { note?: string }) {
+  const reason = note?.trim();
+  return (
+    <Tooltip title={reason || '该商家在违规名单中，领取前请确认'}>
+      <span className="merchant-state merchant-state--violation">违规</span>
+    </Tooltip>
+  );
 }
 
 /**
@@ -477,6 +489,8 @@ export default function MyMerchantsPage() {
   const [recommendList, setRecommendList] = useState<OpsListItem[]>([]);
   const [opsListsLoaded, setOpsListsLoaded] = useState(false);
   const [chargebacks, setChargebacks] = useState<SettlementRow[]>([]);
+  /** 全公司近 90 天结算，只用于拒付率，避免领到别人已经高拒付的商家 */
+  const [orgChargebacks, setOrgChargebacks] = useState<SettlementRow[]>([]);
   const [hotOrgRows, setHotOrgRows] = useState<SettlementRow[]>([]);
   const [hotLoaded, setHotLoaded] = useState(false);
   const [settlementLoaded, setSettlementLoaded] = useState(false);
@@ -770,6 +784,7 @@ export default function MyMerchantsPage() {
     setSettlementLoaded(false);
     setHotLoaded(false);
     setOpsListsLoaded(false);
+    setOrgChargebacks([]);
     void api.get<ApiResult<{ items: SettlementRow[] }>>('/orders/settlement/merchant-summary', {
       params: {
         ...range,
@@ -786,6 +801,7 @@ export default function MyMerchantsPage() {
       params: { ...range, orgWide: 1 },
     }).then((res) => {
       const items = res.data.success ? res.data.data.items ?? [] : [];
+      setOrgChargebacks(items);
       setHotOrgRows(
         [...items]
           .filter((item) => item.orderCount > 0)
@@ -793,6 +809,7 @@ export default function MyMerchantsPage() {
       );
       setHotLoaded(true);
     }).catch(() => {
+      setOrgChargebacks([]);
       setHotOrgRows([]);
       setHotLoaded(true);
     });
@@ -908,21 +925,27 @@ export default function MyMerchantsPage() {
   }, [visibleAdvertised]);
   const rejectionByKey = useMemo(() => {
     const map = new Map<string, number>();
-    chargebacks.forEach((item) => {
-      const key = `${item.platformCode}:${item.merchantId}`;
+    orgChargebacks.forEach((item) => {
+      const key = `${(item.platformCode || '').toLowerCase()}:${item.merchantId}`;
       const current = map.get(key);
       if (current == null || item.rejectionRate > current) map.set(key, item.rejectionRate);
     });
     return map;
-  }, [chargebacks]);
+  }, [orgChargebacks]);
   /**
-   * 有结算拒付率就显示百分比，没有就留横线。
+   * 全公司近 90 天拒付率。对上平台和 MID 才显示，没有订单留横线。
+   * 达到拒付商家默认阈值时标红。
    */
   const rejectionCell = (platformCode: string, mid: string) => {
-    const rate = rejectionByKey.get(`${platformCode}:${mid}`);
+    const rate = rejectionByKey.get(`${(platformCode || '').toLowerCase()}:${mid}`);
     if (rate == null) return blank();
-    return percentCell(rate, rate >= 25);
+    return percentCell(rate, rate >= DEFAULT_REJECTION_THRESHOLD);
   };
+  const rejectionColumnTitle = (
+    <Tooltip title={`全公司近 90 天。拒付率 ≥ ${DEFAULT_REJECTION_THRESHOLD}% 标红`}>
+      拒付率
+    </Tooltip>
+  );
   const settlementByKey = useMemo(() => {
     const map = new Map<string, SettlementRow>();
     chargebacks.forEach((item) => {
@@ -963,6 +986,16 @@ export default function MyMerchantsPage() {
     () => new Set(violationList.map((item) => `${(item.platformCode || '').toLowerCase()}:${item.mid}`)),
     [violationList],
   );
+  const violationNoteByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of violationList) {
+      const key = `${normalizeOpsPlatform(item.platformCode)}:${(item.mid || '').trim()}`;
+      const note = item.note?.trim() || '';
+      const prev = map.get(key);
+      if (prev == null || (!prev && note)) map.set(key, note);
+    }
+    return map;
+  }, [violationList]);
   const advertisedByKey = useMemo(() => {
     const map = new Map<string, AdvertisedMerchant>();
     for (const item of advertised) {
@@ -1487,7 +1520,7 @@ export default function MyMerchantsPage() {
                       { title: 'MID', dataIndex: 'mid', width: 100 },
                       { title: '主营业务', dataIndex: 'categories', width: 140, ellipsis: true, render: (value: string) => blank(value) },
                       { title: '佣金率', dataIndex: 'commRate', width: 110, ellipsis: true, render: (value: string) => blank(value) },
-                      { title: '拒付率', width: 90, render: (_: unknown, row: AdvertisedMerchant) => rejectionCell(row.platformCode, row.mid) },
+                      { title: rejectionColumnTitle, width: 90, render: (_: unknown, row: AdvertisedMerchant) => rejectionCell(row.platformCode, row.mid) },
                       { title: '结算率', width: 80, render: (_: unknown, row: AdvertisedMerchant) => settlementCell(row.platformCode, row.mid) },
                       { title: '协商佣金率', width: 100, render: () => blank() },
                       { title: '支持地区', dataIndex: 'countryCode', width: 100, render: (value: string) => regionTags(value) },
@@ -1580,6 +1613,11 @@ export default function MyMerchantsPage() {
                     scroll={{ x: 1200 }}
                     loading={discoverLoading && pickRows.length === 0}
                     dataSource={pickRows}
+                    rowClassName={(row) =>
+                      violationNoteByKey.has(`${normalizeOpsPlatform(row.platformCode)}:${(row.mid || '').trim()}`)
+                        ? 'merchant-row--violation'
+                        : ''
+                    }
                     locale={{ emptyText: discoverLoading ? '正在加载商家…' : '暂无数据' }}
                     pagination={discoverPlatform ? {
                       current: discover?.page ?? 1,
@@ -1593,13 +1631,21 @@ export default function MyMerchantsPage() {
                         title: '商家名称',
                         dataIndex: 'name',
                         width: 240,
-                        render: (value: string, row: DiscoverRow) => <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} />,
+                        render: (value: string, row: DiscoverRow) => {
+                          const note = violationNoteByKey.get(`${normalizeOpsPlatform(row.platformCode)}:${(row.mid || '').trim()}`);
+                          return (
+                            <span className="merchant-recommend-name">
+                              <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} />
+                              {note != null ? <ViolationBadge note={note} /> : null}
+                            </span>
+                          );
+                        },
                       },
                       { title: '平台', dataIndex: 'platformCode', width: 72, render: (value: string) => platformTag(value) },
                       { title: 'MID', dataIndex: 'mid', width: 100 },
                       { title: '主营业务', dataIndex: 'categories', width: 140, ellipsis: true, render: (value: string) => blank(value) },
                       { title: '佣金率', dataIndex: 'commRate', width: 90, render: (value: string) => blank(value) },
-                      { title: '拒付率', width: 90, render: (_: unknown, row: DiscoverRow) => rejectionCell(row.platformCode, row.mid) },
+                      { title: rejectionColumnTitle, width: 90, render: (_: unknown, row: DiscoverRow) => rejectionCell(row.platformCode, row.mid) },
                       { title: '结算率', width: 80, render: (_: unknown, row: DiscoverRow) => settlementCell(row.platformCode, row.mid) },
                       { title: '协商佣金率', width: 110, render: () => blank() },
                       { title: '支持地区', dataIndex: 'supportRegion', width: 140, render: (value: string, row: DiscoverRow) => regionTags(value || row.countryCode) },

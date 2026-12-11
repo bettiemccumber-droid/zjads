@@ -34,6 +34,8 @@ export interface RewardooPortalCards {
 export interface RewardooPortalSiteOption {
   slug: string;
   label: string;
+  /** 选站点页上的原始地址。可能带一次性参数，进站时要原样打开。 */
+  href?: string;
 }
 
 /**
@@ -153,7 +155,7 @@ export function parseRewardooPortalSiteOptions(payload: unknown): RewardooPortal
     const slug = slugFromRewardooUrl(match[1] ?? '');
     if (!slug) continue;
     const label = (match[2] ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    found.push({ slug, label: label || slug });
+    found.push({ slug, label: label || slug, href: match[1] });
   }
   const url = /https?:\/\/(?:www\.)?rewardoo\.com\/([a-z0-9][a-z0-9-]*)/gi;
   while ((match = url.exec(text))) {
@@ -165,7 +167,15 @@ export function parseRewardooPortalSiteOptions(payload: unknown): RewardooPortal
   const deduped = new Map<string, RewardooPortalSiteOption>();
   for (const item of found) {
     const prev = deduped.get(item.slug);
-    if (!prev || prev.label === prev.slug) deduped.set(item.slug, item);
+    if (!prev) {
+      deduped.set(item.slug, item);
+      continue;
+    }
+    const incomingHasQuery = Boolean(item.href && item.href.includes('?'));
+    const prevHasQuery = Boolean(prev.href && prev.href.includes('?'));
+    if (!prevHasQuery && (incomingHasQuery || prev.label === prev.slug)) {
+      deduped.set(item.slug, item);
+    }
   }
   return [...deduped.values()];
 }
@@ -268,11 +278,15 @@ export async function signInRewardooPortal(
   if (code !== 0 && code !== '0') {
     throw new Error(String(body.msg || body.message || 'Rewardoo 登录失败'));
   }
+  const nested = asRecord(body.data);
 
   const redirects: string[] = [];
-  let redirect = rewardooRedirectUrl(String(body.redirect_url ?? ''), ACCOUNT_ORIGIN);
+  let redirect = rewardooRedirectUrl(
+    String(body.redirect_url ?? nested.redirect_url ?? ''),
+    ACCOUNT_ORIGIN,
+  );
   if (redirect) redirects.push(redirect);
-  let token = jar.get(TOKEN_COOKIE) || tokenFromBody(body) || tokenFromUrl(redirect);
+  let token = jar.get(TOKEN_COOKIE) || tokenFromBody(body) || findSessionToken(body) || tokenFromUrl(redirect);
   const pages: unknown[] = [data];
   for (let hop = 0; hop < 5 && redirect; hop += 1) {
     const next = await axios.get(redirect, {
@@ -304,6 +318,26 @@ export async function signInRewardooPortal(
     (options.length === 1 ? options[0]?.slug ?? null : null) ||
     (options.length === 0 ? rewardooPreferredSiteSlug(preferredSite) : null);
 
+  const entryHref = options.find((item) => item.slug === site && item.href)?.href ?? '';
+  const entryUrl = entryHref ? rewardooRedirectUrl(entryHref, APP_ORIGIN) : '';
+  if (entryUrl) {
+    const enteredSite = await axios.get(entryUrl, {
+      timeout: 60000,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      headers: {
+        Cookie: cookieHeader(jar, entryUrl),
+        Accept: 'text/html,application/json',
+      },
+    });
+    absorbCookies(jar, entryUrl, enteredSite.headers);
+    token =
+      jar.get(TOKEN_COOKIE) ||
+      token ||
+      tokenFromUrl(entryUrl) ||
+      tokenFromUrl(String(enteredSite.headers.location ?? ''));
+  }
+
   if (site) {
     let pageUrl = `${APP_ORIGIN}/${encodeURIComponent(site)}/creator/payment/list`;
     for (let hop = 0; hop < 4; hop += 1) {
@@ -325,8 +359,10 @@ export async function signInRewardooPortal(
     }
   }
 
-  token = decodeCookie(token);
-  if (site && token) {
+  token = decodeCookie(token || jar.get(TOKEN_COOKIE));
+  if (!site) throw new Error('登录后要选择站点，但没有读到站点列表');
+  if (!token) throw new Error('Rewardoo 登录没有返回会话');
+  if (token) {
     for (const host of [new URL(APP_ORIGIN).hostname, new URL(ACCOUNT_ORIGIN).hostname]) {
       const header = jar.header(`https://${host}/`);
       const present = header
@@ -335,7 +371,6 @@ export async function signInRewardooPortal(
       if (!present) jar.set(host, TOKEN_COOKIE, token);
     }
   }
-  if (!site) throw new Error('登录后要选择站点，但没有读到站点列表');
   const withdrawUrl = rewardooWithdrawListUrl(site);
   const cookie = withAuthCookie(cookieHeader(jar, withdrawUrl), token);
   if (!token && !cookie) throw new Error('Rewardoo 登录没有返回 token');
@@ -389,11 +424,13 @@ export async function fetchRewardooPortalPayments(
       status = response.status;
       if (status < 300 || status >= 400) break;
       const next = rewardooRedirectUrl(String(response.headers.location ?? ''), url);
-      if (!next || isLoginUrl(next)) {
-        throw new Error(`Rewardoo Payment 读取失败：HTTP ${status}`);
+      if (next && next.includes('/creator/payments/get_withdraw_list') && !isLoginUrl(next)) {
+        url = next;
+        continue;
       }
-      url = next;
+      throw new Error('Rewardoo 登录会话没有被 Payment 页接受');
     }
+    if (isHtmlPayload(data)) throw new Error('Rewardoo 登录会话没有被 Payment 页接受');
     const body = asRecord(data);
     const code = body.code;
     if ((status >= 300 && status !== 206) || (code !== 0 && code !== '0' && !hasWithdrawList(body))) {
@@ -565,7 +602,14 @@ function tokenFromUrl(raw: string): string {
   if (!raw.trim()) return '';
   try {
     const url = new URL(raw, APP_ORIGIN);
-    return (url.searchParams.get('token') || url.searchParams.get('auth_token') || '').trim();
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+    return (
+      url.searchParams.get('token') ||
+      url.searchParams.get('auth_token') ||
+      hash.get('token') ||
+      hash.get('auth_token') ||
+      ''
+    ).trim();
   } catch {
     return '';
   }
@@ -630,9 +674,10 @@ class HostCookies {
 function absorbCookies(
   jar: HostCookies,
   requestUrl: string,
-  headers: { 'set-cookie'?: unknown },
+  headers: { 'set-cookie'?: unknown; getSetCookie?: () => string[] },
 ): void {
-  const raw = headers['set-cookie'];
+  const fromHelper = typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [];
+  const raw = fromHelper.length ? fromHelper : headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
   for (const line of list) {
     const part = String(line).split(';')[0] ?? '';
@@ -654,6 +699,69 @@ function isLoginUrl(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * 接口把网页当正文返回时，不能把它当成打款 JSON。
+ * @param data axios 的 data
+ */
+function isHtmlPayload(data: unknown): boolean {
+  if (typeof data !== 'string') return false;
+  const text = data.trim().slice(0, 200).toLowerCase();
+  return text.startsWith('<!doctype') || text.startsWith('<html') || text.startsWith('<head');
+}
+
+/**
+ * 登录 JSON 里除了固定字段，会话也可能放在别的 token 字段。
+ * @param body 登录响应
+ */
+function findSessionToken(body: Record<string, unknown>): string {
+  const named = tokenFromNamedFields(body, 0);
+  if (named) return named;
+  return tokenFromJwtShape(body, 0);
+}
+
+/**
+ * @param value 登录 JSON 的一层
+ * @param depth 防止异常结构递归过深
+ */
+function tokenFromNamedFields(value: unknown, depth: number): string {
+  if (depth > 4 || !value || typeof value !== 'object') return '';
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = tokenFromNamedFields(item, depth + 1);
+      if (found) return found;
+    }
+    return '';
+  }
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof child === 'string' && /token|auth/i.test(key)) {
+      const text = child.trim();
+      if (text.length > 15 && !text.includes('://')) return text;
+    }
+    const nested = tokenFromNamedFields(child, depth + 1);
+    if (nested) return nested;
+  }
+  return '';
+}
+
+/**
+ * @param value 登录 JSON 的一层
+ * @param depth 防止异常结构递归过深
+ */
+function tokenFromJwtShape(value: unknown, depth: number): string {
+  if (depth > 4 || value == null) return '';
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(text)) return text;
+    return '';
+  }
+  if (typeof value !== 'object') return '';
+  for (const child of Array.isArray(value) ? value : Object.values(value as Record<string, unknown>)) {
+    const found = tokenFromJwtShape(child, depth + 1);
+    if (found) return found;
+  }
+  return '';
 }
 
 /**

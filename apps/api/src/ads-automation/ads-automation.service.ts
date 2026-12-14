@@ -3196,7 +3196,21 @@ export class AdsAutomationService implements OnModuleInit {
   ) {
     try {
       const personaPrompt = await this.personas.activePrompt(ownerUserId, 'article');
-      const article = await writeArticle({ merchantName, merchantUrl, countryCode, languageCode, personaPrompt });
+      // 抓站失败仍可写文章，只是少品类约束；不阻断发布链路
+      const siteContext = await crawlMerchantAdContext(merchantUrl).catch(() => ({
+        pageLinks: [] as Array<{ url: string; label: string }>,
+        pageTextHints: [] as string[],
+        siteScan: 'failed' as const,
+      }));
+      const article = await writeArticle({
+        merchantName,
+        merchantUrl,
+        countryCode,
+        languageCode,
+        personaPrompt,
+        pageLinks: siteContext.pageLinks,
+        pageTextHints: siteContext.pageTextHints,
+      });
       await this.personas.markUsed(ownerUserId);
       return article;
     } catch (error) {

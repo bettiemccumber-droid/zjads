@@ -1514,20 +1514,115 @@ export function isMerchantHomepageUrl(candidate: string, merchantUrl: string): b
 }
 
 /**
- * 站内链接落地页偏好：购买/商品页优先，联系我们/关于页靠后。
+ * 站内链接落地页偏好：购买/商品页优先，联系我们/门店查询/关于页靠后。
+ * store-locator 含 store 但不算购买页，避免「全部产品」被塞到找门店。
  */
 export function sitelinkPageScore(url: string, label = ''): number {
   const text = `${url} ${label}`.toLowerCase();
-  if (/(contact|about|careers?|login|account|support|help|faq|privacy|terms|blog|press|investor|warranty|returns?)/i.test(text)) {
+  if (
+    /(contact|about|careers?|login|account|support|help|faq|privacy|terms|blog|press|investor|warranty|returns?|store.?locator|find.?a.?store|find.?stores?|locations?|retailers?)/i.test(
+      text,
+    )
+  ) {
     return -3;
   }
-  if (/(shop|store|collection|product|catalog|cart|checkout|buy|order|sale|deal|best.?sell|new.?arriv|category|comprar|tienda| mercadoria)/i.test(text)) {
+  if (/(shop|store|collection|product|catalog|cart|checkout|buy|order|sale|deal|best.?sell|new.?arriv|category|comprar|tienda|mercadoria)/i.test(text)) {
     return 6;
   }
   if (/(bag|gear|outdoor|apparel|accessories|hat|drink|sku|item)/i.test(text)) {
     return 3;
   }
   return 1;
+}
+
+/**
+ * 站内链接文案是否说的是这一页。对不上时不要硬塞别的购买页。
+ */
+export function sitelinkTextMatchesPage(
+  linkText: string,
+  page: { url: string; label?: string },
+): boolean {
+  const needleRaw = linkText.trim().toLowerCase();
+  if (!needleRaw) return true;
+  if (isGenericSitelinkText_(needleRaw)) {
+    return sitelinkPageScore(page.url, page.label ?? '') >= 3;
+  }
+  const needle = slugifyLabel(needleRaw);
+  const label = slugifyLabel(page.label ?? '');
+  let pathSlug = '';
+  try {
+    pathSlug = slugifyLabel(new URL(page.url).pathname);
+  } catch {
+    pathSlug = slugifyLabel(page.url);
+  }
+  if (label && (label.includes(needle) || needle.includes(label))) return true;
+  if (pathSlug && (pathSlug.includes(needle) || needle.includes(pathSlug))) return true;
+  const tokens = needleRaw
+    .split(/[^a-z0-9\u4e00-\u9fff]+/i)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length >= 3 && !GENERIC_SITELINK_STOPWORDS_.has(part));
+  if (!tokens.length) return false;
+  const hay = `${(page.label ?? '').toLowerCase()} ${pathSlug.replace(/-/g, ' ')}`;
+  const hits = tokens.filter((token) => hay.includes(token) || pathSlug.includes(slugifyLabel(token)));
+  return hits.length >= Math.max(1, Math.ceil(tokens.length * 0.4));
+}
+
+const GENERIC_SITELINK_STOPWORDS_ = new Set([
+  'the',
+  'and',
+  'for',
+  'our',
+  'with',
+  'your',
+  'from',
+  'now',
+  'online',
+  'official',
+  'website',
+  'site',
+]);
+
+function isGenericSitelinkText_(text: string): boolean {
+  const compact = text.trim().toLowerCase();
+  return /^(shop|store|browse|products?|catalog|home|visit|buy|order|explore)(\s|$)/i.test(compact)
+    || /^(shop|browse|buy)\s+(now|online|all|here)/i.test(compact)
+    || /^(all\s+)?products?$/i.test(compact)
+    || /^(official\s+)?(website|site)$/i.test(compact);
+}
+
+/**
+ * 文案与落地页明显冲突时返回 true。
+ * 外语文案对英文路径通常不算冲突，避免误杀模型自己配对的 URL。
+ */
+export function sitelinkTextContradictsPage(
+  linkText: string,
+  page: { url: string; label?: string },
+): boolean {
+  const text = linkText.trim().toLowerCase();
+  if (!text) return false;
+  const hay = `${page.label ?? ''} ${page.url}`.toLowerCase();
+  // 「全部产品」配门店查询：即使文案很泛也算冲突
+  if (
+    /(store.?locator|find.?a.?store|find.?stores?|locations?|retailers?|门店)/i.test(hay)
+    && /(product|shop|buy|catalog|全部产品|产品|商品)/i.test(text)
+    && !/(store|locator|location|retail|门店|find)/i.test(text)
+  ) {
+    return true;
+  }
+  if (isGenericSitelinkText_(text)) return false;
+  if (/(gift|礼盒|hamper|bundle\s*set)/i.test(text) && !/(gift|礼盒|bundle|set|hamper)/i.test(hay)) {
+    return true;
+  }
+  if (
+    /(membership|meal\s*kit|cooking\s*class|subscription\s*box|会员|餐盒|课程|订阅)/i.test(text)
+    && !/(member|meal|class|kit|subscription|会员|餐盒|课程|订阅)/i.test(hay)
+  ) {
+    return true;
+  }
+  if (/(recipe|zine|magazine|blog|杂志|食谱)/i.test(text) && !/(recipe|zine|magazine|blog|杂志|食谱|journal)/i.test(hay)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1597,38 +1692,50 @@ export function assignUniqueSitelinkUrls(
 
     const fromModel = sameHostUrl(link.finalUrl, merchantUrl);
     let chosen = '';
-    const best = unused()[0];
+    const remaining = unused();
+    const best = remaining[0];
     const bestScore = best ? sitelinkPageScore(best.url, best.label) : -99;
     const needle = link.linkText.trim().toLowerCase();
-    // 文案与抓站 label 对得上，且分数不差于当前最优购买页时才采用
+    // 文案与抓站 label/路径对得上才采用；对上联系/门店页时，有购买页仍让位
     if (needle) {
-      const matched = unused().find((item) => (
-        item.label.includes(needle)
-        || needle.includes(item.label)
-        || slugifyLabel(item.label) === slugifyLabel(needle)
-      ));
+      const matched = remaining.find((item) => sitelinkTextMatchesPage(link.linkText, item));
       if (matched) {
         const matchedScore = sitelinkPageScore(matched.url, matched.label);
-        if (!best || matchedScore >= bestScore || matchedScore >= 3) {
+        if (!(matchedScore < 0 && best && bestScore >= 3)) {
           chosen = matched.url;
         }
       }
     }
-    // 模型 URL 须在真实页池内；低分页（contact/about 等）有更好购买页时让位
+    // 模型已配对的真实页：保留，除非文案和页面明显冲突（礼盒→商品列表、产品→门店）
+    let modelRejected = false;
     if (!chosen && fromModel) {
       const key = normalizePageKey(fromModel);
       if (key && !used.has(key) && allowedKeys.has(key)) {
-        const modelScore = sitelinkPageScore(fromModel, link.linkText);
-        if (!best || modelScore >= bestScore || modelScore >= 3) {
+        const poolItem = remaining.find((item) => normalizePageKey(item.url) === key)
+          ?? { url: fromModel, label: '' };
+        // 模型已写出的真实页：无冲突则保留；联系/门店等低分页在有购买页时让位
+        if (sitelinkTextContradictsPage(link.linkText, poolItem)) {
+          modelRejected = true;
+        } else if (sitelinkPageScore(fromModel, poolItem.label) < 0 && best && bestScore >= 3) {
+          modelRejected = true;
+        } else {
           chosen = fromModel;
         }
       }
     }
-    if (!chosen) {
-      if (best) chosen = best.url;
+    // 空 URL，或模型 URL 因冲突作废：用剩余购买向页面补齐，仍拒绝冲突页
+    if (!chosen && best) {
+      if (sitelinkTextContradictsPage(link.linkText, best)) {
+        /* 不拿冲突页凑数 */
+      } else if (isGenericSitelinkText_(needle) && bestScore >= 3) {
+        chosen = best.url;
+      } else if ((!fromModel || modelRejected) && bestScore >= 0) {
+        // 模板生成时常无 finalUrl；错配 URL 作废后也可改配购买页
+        chosen = best.url;
+      }
     }
     if (!chosen) {
-      // 真实页用尽：不再 invent，直接丢掉多余站内链接
+      // 对不上真实页：丢掉这一条，禁止 invent，也不拿无关页凑数
       continue;
     }
     const key = normalizePageKey(chosen) || chosen;

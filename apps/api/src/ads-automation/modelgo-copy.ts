@@ -110,8 +110,11 @@ export async function writeAdCopy(input: {
     merchantEvidence,
     siteScan: input.siteScan ?? (input.pageTextHints?.length ? 'ok' : 'unknown'),
   });
+  const siteFacts = formatMerchantSiteFacts_(pageLinks, input.pageTextHints);
   const commonTask = `Write Google search ads for ${brand}. Audience language: ${language}. Country: ${input.countryCode}. Use real brand tone; strong click and purchase intent.
-${seasonHint}`;
+${seasonHint}
+${siteFacts}
+CATEGORY LOCK (critical): Describe only what THIS merchant sells or offers per the site facts. Do NOT expand into a neighboring category (example: cooking oil ≠ algae food club / membership / meal kits / cooking classes; travel ≠ fashion Brands). Prefer product/service words from the site title, meta, and nav labels. Do NOT invent discounts, free-shipping thresholds, gift sets, nutrition claims, or memberships unless those words appear in the site facts.`;
 
   const done = new Set<AdCopyChunkId>();
   const report = async (id: AdCopyChunkId) => {
@@ -180,11 +183,12 @@ HARD limits: each description <= ${AD_COPY_LIMITS.description} (prefer ≤80). E
       `Return JSON only:
 {"callouts": string[${AD_COPY_LIMITS.calloutCount.prefer}], "sitelinks": [{"linkText": string, "description1": string, "description2": string, "finalUrl": string}], "structuredSnippets": [{"header": string, "values": string[${AD_COPY_LIMITS.structuredValuesMin}+]}], "promotionAsset": {"enabled": boolean, "promotionTarget": string, "discountType": "PERCENT"|"MONETARY", "percentOff": number, "moneyAmountOff": string, "currencyCode": string, "languageCode": string, "finalUrl": string, "promotionCode": string, "ordersOverAmount": string, "occasion": string, "startDate": string, "endDate": string} | null, "translations": {"callouts": string[${AD_COPY_LIMITS.calloutCount.prefer}], "sitelinks": string[${AD_COPY_LIMITS.sitelinkCount.prefer}], "structuredSnippets": string[2], "promotion": string}}
 Callouts: exactly ${AD_COPY_LIMITS.calloutCount.prefer}, each <= ${AD_COPY_LIMITS.callout} (prefer ≤20), merchant-specific.
-Sitelinks (MOST COMMON FAILURE — count characters carefully): exactly ${AD_COPY_LIMITS.sitelinkCount.prefer} rows.
-- linkText MAX ${AD_COPY_LIMITS.sitelinkText} chars (prefer 12–22). Keep under 25. Prefer short labels: "Dirt Bike Deals", "Fat Tire E-Bikes", "Clearance E-Bikes".
-- description1 and description2 each MAX ${AD_COPY_LIMITS.sitelinkDescription} chars (prefer 18–32). Use fragments, not long sentences. OK: "Holiday e-bike deals for the family", "Kids & adult sizes in stock".
-- All four fields required. One sitelink MUST use official site finalUrl ${input.merchantUrl} (or same-host root). Remaining finalUrls distinct https pages on same host. Avoid stock phrases (Official website, Shop now, Visit our site). Prefer purchase pages.
-${knownPages ? `Known on-site pages:\n${knownPages}` : ''}
+Sitelinks (MOST COMMON FAILURE — page-first, then copy):
+- Prefer writing ONE sitelink per known on-site page below. finalUrl MUST be exactly that page URL (or ${input.merchantUrl} for the official-site row).
+- linkText / description1 / description2 must describe THAT page only. Never pair "Gift Sets" with /products, or "All Products" with /store-locator.
+- If fewer real pages exist, return fewer sitelinks (minimum 1 official-site row). Do NOT invent pages or invent Gift Sets / Membership / Recipe Club rows when those pages are missing.
+- Cap at ${AD_COPY_LIMITS.sitelinkCount.prefer} rows. linkText MAX ${AD_COPY_LIMITS.sitelinkText} (prefer 12–22). Each description MAX ${AD_COPY_LIMITS.sitelinkDescription} (prefer 18–32). All four fields required. Avoid stock phrases (Official website, Shop now, Visit our site).
+${knownPages ? `Known on-site pages (write sitelinks for these URLs only):\n${knownPages}` : 'No crawled pages: return only one official-site sitelink using the merchant URL.'}
 Structured snippets (critical): pick exactly 2 DIFFERENT headers from [${headers}] that best fit THIS merchant (${brand}) and site content — not a default pair.
 Guidance: travel/airlines → Destinations + Types (or Service catalog); hotels → Amenities + Destinations; multi-brand shop → Brands + Types; device/electronics → Models + Types; fashion own-brand → Styles + Types; local services → Service catalog + Types; courses/education → Courses or Degree programs + Types; entertainment → Shows + Types.
 Do NOT default to Types+Styles unless that truly fits. Never invent headers outside the list. Values must be concrete for this merchant (real categories/brands/models/destinations), each <= ${AD_COPY_LIMITS.structuredValue}, >= ${AD_COPY_LIMITS.structuredValuesMin} per header. Avoid generic filler like Apparel/Casual/Everyday unless the merchant actually sells those.
@@ -305,6 +309,42 @@ function resolveMerchantSeasonEvidence_(input: {
   return detectMerchantSeasonEvidence(texts);
 }
 
+/**
+ * 把抓站标题、摘要、导航压成短提示。失败或没有线索时返回空串，行为与改前一致。
+ */
+function formatMerchantSiteFacts_(
+  pageLinks: Array<{ url: string; label?: string }> = [],
+  pageTextHints: string[] = [],
+): string {
+  const title = (pageTextHints[0] ?? '').trim().slice(0, 180);
+  const metas = pageTextHints
+    .slice(1, 6)
+    .map((item) => item.replace(/\s+/g, ' ').trim())
+    .filter((item) => item.length >= 8 && item !== title)
+    .map((item) => item.slice(0, 220));
+  const nav = pageLinks
+    .slice(0, 16)
+    .map((item) => {
+      const label = (item.label ?? '').trim();
+      let path = item.url;
+      try {
+        path = new URL(item.url).pathname || item.url;
+      } catch {
+        /* 保留原串 */
+      }
+      return label ? `${label} → ${path}` : path;
+    })
+    .filter(Boolean);
+  if (!title && !metas.length && !nav.length) return '';
+  const lines = [
+    'Merchant site facts (use these; do not invent a different business):',
+    title ? `- Title: ${title}` : '',
+    ...metas.slice(0, 4).map((item) => `- Meta/text: ${item}`),
+    nav.length ? `- Nav pages:\n${nav.map((item) => `  - ${item}`).join('\n')}` : '',
+  ].filter(Boolean);
+  return lines.join('\n').slice(0, 1600);
+}
+
 function adCopyJsonShape(merchantUrl: string, pageLinks: Array<{ url: string; label?: string }> = []): string {
   const headers = STRUCTURED_SNIPPET_HEADERS.join(', ');
   const knownPages = pageLinks
@@ -326,9 +366,9 @@ Hard character limits (spaces/punctuation count — count carefully before retur
 - If a phrase does not fit, rewrite a shorter phrase — never rely on cutting words mid-sentence.
 
 Content rules:
-- Exactly ${AD_COPY_LIMITS.headlineCount.prefer} unique headlines, ${AD_COPY_LIMITS.descriptionCount.prefer} descriptions, ${AD_COPY_LIMITS.calloutCount.prefer} callouts, exactly ${AD_COPY_LIMITS.sitelinkCount.prefer} fully filled sitelinks.
-- Strong purchase verbs; low repetition; language must match the audience.
-- Sitelink copy must feel specific to THIS merchant and page — not generic templates. Vary linkText / description1 / description2 across the ${AD_COPY_LIMITS.sitelinkCount.prefer} rows; mention brand, product type, category, season, or page purpose. Avoid repeating the same stock phrases (Official website, Shop now, Visit our site, Explore online, New arrivals, Best sellers, Collections, Sale deals, Browse online, See more details). Each pair of descriptions should add a concrete reason to click.
+- Exactly ${AD_COPY_LIMITS.headlineCount.prefer} unique headlines, ${AD_COPY_LIMITS.descriptionCount.prefer} descriptions, ${AD_COPY_LIMITS.calloutCount.prefer} callouts, up to ${AD_COPY_LIMITS.sitelinkCount.prefer} fully filled sitelinks (fewer OK when fewer real pages).
+- Strong purchase verbs; low repetition; language must match the audience and the merchant's real category from site facts — do not invent neighboring categories.
+- Sitelink copy is page-first: each finalUrl must be a known on-site page (or official root), and linkText/descriptions must match that page. Prefer fewer correct sitelinks over mismatched Gift Sets / All Products rows. Avoid stock phrases (Official website, Shop now, Visit our site).
 - Seasonal / holiday naming is compliance-sensitive: ONLY name a holiday or shopping event when the task message marks it as CONFIRMED for THIS merchant. Missing crawl evidence means insufficient proof — never conclude the merchant is not running the season. When unconfirmed, do NOT name Black Friday, Christmas, Singles Day, Valentine's, or other holidays (avoid false advertising); use evergreen sale/deal/logistics/category angles. Never invent fake coupon codes or fake % off.
 - Forbidden: free trial/gift wording, placeholders like $X or [link], Google risk words (gun/firearm/tactical/combat/military/prescription/Rx/wine/vodka/etc), medical cure claims.
 - Never use more than 4 consecutive uppercase Latin letters (SHOPNOW is bad; Shop Now / FREE is ok). Avoid ALL-CAPS words longer than 4 letters.
@@ -477,12 +517,17 @@ export async function writeArticle(input: {
   countryCode: string;
   languageCode: string;
   personaPrompt?: string;
+  pageLinks?: Array<{ url: string; label?: string }>;
+  pageTextHints?: string[];
 }): Promise<SampleArticle> {
   const language = audienceLanguage(input.countryCode, input.languageCode);
   const brand = input.merchantName.trim() || 'the brand';
+  const siteFacts = formatMerchantSiteFacts_(input.pageLinks ?? [], input.pageTextHints);
   const raw = await askJson(
     `Write a first-person product review blog post about ${brand} for readers in ${input.countryCode}. Language: ${language}.
-Match a medium-long personal blog style: specific, practical, a little conversational. Soft sell without stuffing links.`,
+Match a medium-long personal blog style: specific, practical, a little conversational. Soft sell without stuffing links.
+${siteFacts}
+CATEGORY LOCK: Stay on the merchant's real offering from the site facts (e.g. cooking oil stays cooking oil — not meal kits, membership clubs, plant-protein recipes, or cooking classes unless those appear in the facts). Do not invent prices, ratings, medical claims, free shipping thresholds, or limited-time discounts.`,
     `Return JSON only: {"title": string, "intro": string[2], "sections": [{"heading": string, "paragraphs": string[2 to 3]}]}.
 Requirements:
 - Title under 90 characters, natural for search readers in that country.
@@ -1075,9 +1120,9 @@ export async function rewriteAdField(input: {
     const current = input.currentSitelink;
     const raw = await askJson(
       `Rewrite ONE Google Ads sitelink for ${brand}. Audience language: ${language}. Country: ${input.countryCode}.
-Landing page hint: ${current?.finalUrl || input.merchantUrl}.
+Landing page (copy MUST match this page only): ${current?.finalUrl || input.merchantUrl}.
 ${seasonHint}
-Make linkText + description1 + description2 specific to this merchant/page. Do not reuse stock phrases like Official website / Shop now / Visit our site.
+Describe that landing page — do not write Gift Sets for /products, or All Products for /store-locator. Stay on the merchant's real category. Do not reuse stock phrases like Official website / Shop now / Visit our site.
 Avoid duplicating these existing sitelink titles:
 ${avoid || '- (none)'}`,
       `Return JSON only: {"linkText": string, "description1": string, "description2": string, "zh": string}.

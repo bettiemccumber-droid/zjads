@@ -1,5 +1,11 @@
 import assert from 'assert';
-import { assignUniqueSitelinkUrls, normalizePageKey } from './ads-automation.util';
+import {
+  assignUniqueSitelinkUrls,
+  normalizePageKey,
+  sitelinkPageScore,
+  sitelinkTextContradictsPage,
+  sitelinkTextMatchesPage,
+} from './ads-automation.util';
 import { extractMerchantNavLinks } from './merchant-page-images';
 
 const html = `
@@ -30,9 +36,11 @@ const sitelinks = assignUniqueSitelinkUrls(
 
 assert.strictEqual(new Set(sitelinks.map((item) => normalizePageKey(item.finalUrl))).size, 3);
 assert.strictEqual(normalizePageKey(sitelinks[0].finalUrl), normalizePageKey('http://www.1800gotjunk.com/'));
-assert.ok(sitelinks.some((item) => item.finalUrl.includes('get-a-quote')));
-assert.ok(sitelinks.some((item) => item.finalUrl.includes('what-we-take') || item.finalUrl.includes('how-it-works')));
+assert.ok(sitelinks.some((item) => item.finalUrl.includes('what-we-take')));
+assert.ok(sitelinks.some((item) => item.finalUrl.includes('how-it-works')));
 assert.ok(sitelinks.every((item) => item.finalUrl && !item.verified));
+// 第 1 条固定官网；Get a Quote 文案在官网上，报价页留给文案对得上的行
+assert.ok(/quote/i.test(sitelinks[0].linkText));
 
 // 真实页不够时少生成，禁止 invent 假路径
 const scarce = assignUniqueSitelinkUrls(
@@ -59,5 +67,92 @@ assert.strictEqual(
   normalizePageKey(nextWeekVacaville),
   normalizePageKey('https://www.thistle.co/next-weeks-menu/?utm_source=ads&kitchenName=Vacaville'),
 );
+
+// 门店查询不是购买页；礼盒文案不能硬塞商品列表
+assert.ok(sitelinkPageScore('https://algaecookingclub.com/store-locator', 'Find Stores') < 0);
+assert.ok(sitelinkPageScore('https://algaecookingclub.com/products', 'Shop') >= 3);
+assert.equal(
+  sitelinkTextMatchesPage('Gift Sets', { url: 'https://algaecookingclub.com/products', label: 'Shop' }),
+  false,
+);
+assert.equal(
+  sitelinkTextMatchesPage('All Products', {
+    url: 'https://algaecookingclub.com/store-locator',
+    label: 'Find Stores',
+  }),
+  false,
+);
+assert.equal(
+  sitelinkTextMatchesPage('New Arrivals', {
+    url: 'https://algaecookingclub.com/products-new',
+    label: 'New',
+  }),
+  true,
+);
+assert.equal(
+  sitelinkTextContradictsPage('Gift Sets', {
+    url: 'https://algaecookingclub.com/products',
+    label: 'Shop',
+  }),
+  true,
+);
+assert.equal(
+  sitelinkTextContradictsPage('All Products', {
+    url: 'https://algaecookingclub.com/store-locator',
+    label: 'Find Stores',
+  }),
+  true,
+);
+assert.equal(
+  sitelinkTextContradictsPage('Mua ngay', {
+    url: 'https://algaecookingclub.com/products',
+    label: 'Shop',
+  }),
+  false,
+);
+
+const algae = assignUniqueSitelinkUrls(
+  [
+    {
+      linkText: 'Algae Cooking Oil',
+      description1: 'Premium algae oil',
+      description2: 'High heat cooking',
+      finalUrl: 'https://www.algaecookingclub.com/',
+      verified: false,
+    },
+    {
+      linkText: 'Gift Sets',
+      description1: 'Curated oil sets',
+      description2: 'Ready to ship',
+      finalUrl: 'https://algaecookingclub.com/products',
+      verified: false,
+    },
+    {
+      linkText: 'New Arrivals',
+      description1: 'Latest products',
+      description2: 'Just added',
+      finalUrl: 'https://algaecookingclub.com/products-new',
+      verified: false,
+    },
+    {
+      linkText: 'All Products',
+      description1: 'Browse full lineup',
+      description2: 'Singles and bundles',
+      finalUrl: 'https://algaecookingclub.com/store-locator',
+      verified: false,
+    },
+  ],
+  'https://www.algaecookingclub.com/',
+  [
+    { url: 'https://algaecookingclub.com/products', label: 'Shop' },
+    { url: 'https://algaecookingclub.com/products-new', label: 'New' },
+    { url: 'https://algaecookingclub.com/store-locator', label: 'Find Stores' },
+  ],
+);
+assert.strictEqual(normalizePageKey(algae[0].finalUrl), normalizePageKey('https://www.algaecookingclub.com/'));
+assert.ok(algae.every((item) => !/store-locator/i.test(item.finalUrl)), '全部产品不得落到门店页');
+assert.ok(!algae.some((item) => /gift sets/i.test(item.linkText)), '礼盒文案对不上真实页时应丢弃');
+assert.ok(algae.some((item) => /products-new/i.test(item.finalUrl)));
+assert.ok(algae.length >= 2 && algae.length <= 4);
 
 console.log('merchant-nav-links.test ok');

@@ -1,5 +1,6 @@
 import assert from 'assert';
 import {
+  AD_COPY_LIMITS,
   assignUniqueSitelinkUrls,
   buildSampleDraft,
   geoTargetForCountry,
@@ -210,9 +211,9 @@ const overSitelinkDraft = enforceAdCopyLimits({
   ],
   translations: { sitelinks: ['黑色星期五越野车促销整句'] },
 });
-assert.ok(overSitelinkDraft.sitelinks[0].linkText.length <= 20);
-assert.ok(overSitelinkDraft.sitelinks[0].description1.length <= 25);
-assert.ok(overSitelinkDraft.sitelinks[0].description2.length <= 25);
+assert.ok(overSitelinkDraft.sitelinks[0].linkText.length <= AD_COPY_LIMITS.sitelinkText);
+assert.ok(overSitelinkDraft.sitelinks[0].description1.length <= AD_COPY_LIMITS.sitelinkDescription);
+assert.ok(overSitelinkDraft.sitelinks[0].description2.length <= AD_COPY_LIMITS.sitelinkDescription);
 assert.strictEqual(overSitelinkDraft.translations?.sitelinks?.[0] ?? '', '');
 
 const withinLimits = applyAdCopy(

@@ -149,17 +149,66 @@ assert.deepStrictEqual(finding[0].policyTopics, ['TRADEMARKS']);
 const acked = acknowledgePolicySave({
   mutateOperations: [
     { campaignBudgetOperation: { create: { name: 'budget' } } },
+    { campaignCriterionOperation: { create: { language: { languageConstant: 'languageConstants/1000' } } } },
     { adGroupAdOperation: { create: { status: 'ENABLED' } } },
+    { assetOperation: { create: { name: 'sitelink' } } },
+    { adGroupCriterionOperation: { create: { keyword: { text: 'grant cash', matchType: 'PHRASE' } } } },
   ],
 }, findingBody);
 assert.ok(acked);
 assert.deepStrictEqual(acked?.topics, ['TRADEMARKS']);
-const adOp = (acked?.body.mutateOperations as Array<Record<string, { policyValidationParameter?: { ignorablePolicyTopics?: string[] } }>>)[1];
-assert.deepStrictEqual(adOp.adGroupAdOperation.policyValidationParameter?.ignorablePolicyTopics, ['TRADEMARKS']);
-assert.strictEqual(
-  (acked?.body.mutateOperations as Array<Record<string, unknown>>)[0].campaignBudgetOperation != null,
-  true,
+const ackedOps = acked?.body.mutateOperations as Array<Record<string, any>>;
+assert.deepStrictEqual(
+  ackedOps[2].adGroupAdOperation.policyValidationParameter?.ignorablePolicyTopics,
+  ['TRADEMARKS'],
 );
+assert.strictEqual(ackedOps[0].campaignBudgetOperation != null, true);
+assert.strictEqual(ackedOps[1].campaignCriterionOperation.policyValidationParameter, undefined);
+assert.strictEqual(ackedOps[3].assetOperation.policyValidationParameter, undefined);
+assert.strictEqual(ackedOps[4].adGroupCriterionOperation.policyValidationParameter, undefined);
+assert.strictEqual(ackedOps[4].adGroupCriterionOperation.exemptPolicyViolationKeys, undefined);
 assert.strictEqual(acknowledgePolicySave({ mutateOperations: [] }, findingBody), null);
+
+const exemptibleKeywordBody = {
+  error: {
+    details: [
+      {
+        errors: [
+          {
+            errorCode: { policyViolationError: 'POLICY_ERROR' },
+            message: 'Policy error',
+            location: {
+              fieldPathElements: [
+                { fieldName: 'mutate_operations', index: 1 },
+                { fieldName: 'ad_group_criterion_operation' },
+              ],
+            },
+            details: {
+              policyViolationDetails: {
+                isExemptible: true,
+                key: { policyName: 'HEALTHCARE', violatingText: 'cash advance' },
+              },
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
+const keywordAcked = acknowledgePolicySave({
+  mutateOperations: [
+    { campaignCriterionOperation: { create: {} } },
+    { adGroupCriterionOperation: { create: { keyword: { text: 'cash advance', matchType: 'PHRASE' } } } },
+    { assetOperation: { create: { name: 'callout' } } },
+  ],
+}, exemptibleKeywordBody);
+assert.ok(keywordAcked);
+const keywordOps = keywordAcked?.body.mutateOperations as Array<Record<string, any>>;
+assert.deepStrictEqual(keywordOps[1].adGroupCriterionOperation.exemptPolicyViolationKeys, [
+  { policyName: 'HEALTHCARE', violatingText: 'cash advance' },
+]);
+assert.strictEqual(keywordOps[1].adGroupCriterionOperation.policyValidationParameter, undefined);
+assert.strictEqual(keywordOps[0].campaignCriterionOperation.exemptPolicyViolationKeys, undefined);
+assert.strictEqual(keywordOps[2].assetOperation.policyValidationParameter, undefined);
 
 console.log('submit-field-error.test.ts: ok');

@@ -145,14 +145,6 @@ export interface GoogleAdsPolicyExemptKey {
   violatingText: string;
 }
 
-/** 这些 mutate 操作带 policyValidationParameter，其它操作不能塞这个字段。 */
-const POLICY_OPERATION_KEYS = [
-  'adGroupAdOperation',
-  'adGroupCriterionOperation',
-  'campaignCriterionOperation',
-  'assetOperation',
-] as const;
-
 /**
  * 带上原始响应和本次请求体，便于把 mutate_operations[n] 对回具体文案。
  */
@@ -229,6 +221,10 @@ export function googleAdsParsedErrors(data: unknown): GoogleAdsParsedError[] {
 /**
  * 把 Google 返回的可保存策略主题写回同一次创建请求。
  * 网页后台遇到这些主题会先建成系列；接口默认直接拒绝。
+ * 字段必须按操作类型分开写：
+ * - 广告：policyValidationParameter.ignorablePolicyTopics
+ * - 关键词：exemptPolicyViolationKeys（操作顶层）
+ * - 地区/语言、附加信息等：没有这些字段，绝不能塞
  * 没有可确认的主题时返回 null，调用方保持原失败。
  */
 export function acknowledgePolicySave(
@@ -244,30 +240,41 @@ export function acknowledgePolicySave(
   let changed = false;
   const nextOps = operations.map((operation) => {
     const record = asRecord(operation);
-    const key = POLICY_OPERATION_KEYS.find((name) => record[name]);
-    if (!key) return operation;
-    changed = true;
-    const current = asRecord(record[key]);
-    const parameter = asRecord(current.policyValidationParameter);
-    const ignorablePolicyTopics = uniqueStrings([
-      ...stringList(parameter.ignorablePolicyTopics),
-      ...topics,
-    ]);
-    const exemptPolicyViolationKeys = mergeExemptKeys([
-      ...exemptList(parameter.exemptPolicyViolationKeys),
-      ...exemptKeys,
-    ]);
-    return {
-      ...record,
-      [key]: {
-        ...current,
-        policyValidationParameter: {
-          ...parameter,
-          ...(ignorablePolicyTopics.length ? { ignorablePolicyTopics } : {}),
-          ...(exemptPolicyViolationKeys.length ? { exemptPolicyViolationKeys } : {}),
+    if (topics.length && record.adGroupAdOperation) {
+      changed = true;
+      const current = asRecord(record.adGroupAdOperation);
+      const parameter = asRecord(current.policyValidationParameter);
+      const ignorablePolicyTopics = uniqueStrings([
+        ...stringList(parameter.ignorablePolicyTopics),
+        ...topics,
+      ]);
+      return {
+        ...record,
+        adGroupAdOperation: {
+          ...current,
+          policyValidationParameter: {
+            ...parameter,
+            ignorablePolicyTopics,
+          },
         },
-      },
-    };
+      };
+    }
+    if (exemptKeys.length && record.adGroupCriterionOperation) {
+      changed = true;
+      const current = asRecord(record.adGroupCriterionOperation);
+      const exemptPolicyViolationKeys = mergeExemptKeys([
+        ...exemptList(current.exemptPolicyViolationKeys),
+        ...exemptKeys,
+      ]);
+      return {
+        ...record,
+        adGroupCriterionOperation: {
+          ...current,
+          exemptPolicyViolationKeys,
+        },
+      };
+    }
+    return operation;
   });
   if (!changed) return null;
   return { body: { ...body, mutateOperations: nextOps }, topics };

@@ -40,6 +40,8 @@ interface ChannelAccount {
   id: number;
   displayName: string;
   platformCode: string;
+  affiliateAlias?: string;
+  externalChannelId?: string | null;
 }
 
 interface CatalogMerchant {
@@ -270,6 +272,23 @@ function platformTag(code: string) {
   const key = (code || '').trim().toLowerCase();
   const short = opsPlatformShort(code);
   return <span className={`merchant-platform merchant-platform--${key || 'default'}`} title={code || undefined}>{short}</span>;
+}
+
+/**
+ * 同平台多频道时用账号名 + 联盟序号区分；仅一个频道时也显示账号名，避免和 MID 混看。
+ */
+function channelAccountLabel(account?: ChannelAccount | null, fallbackName?: string) {
+  const name = (account?.displayName || fallbackName || '').trim();
+  const alias = (account?.affiliateAlias || '').trim();
+  const channelId = (account?.externalChannelId || '').trim();
+  if (!name && !alias && !channelId) return blank();
+  const title = [name, alias && `序号 ${alias}`, channelId && `Channel ${channelId}`].filter(Boolean).join(' · ');
+  return (
+    <span className="merchant-channel" title={title || undefined}>
+      <span className="merchant-channel__name">{name || alias || channelId}</span>
+      {alias && name ? <span className="merchant-channel__alias">{alias}</span> : null}
+    </span>
+  );
 }
 
 /**
@@ -1011,6 +1030,13 @@ export default function MyMerchantsPage() {
     }
     return map;
   }, [accounts]);
+  const accountById = useMemo(() => {
+    const map = new Map<number, ChannelAccount>();
+    for (const account of accounts) {
+      map.set(account.id, account);
+    }
+    return map;
+  }, [accounts]);
 
   const refreshOpsLists = useCallback(async () => {
     setOpsListsLoaded(false);
@@ -1507,7 +1533,7 @@ export default function MyMerchantsPage() {
                     rowKey={(row) => `${row.channelAccountId}:${row.mid}`}
                     size="middle"
                     loading={!merchantsLoaded}
-                    scroll={{ x: 1180 }}
+                    scroll={{ x: 1310 }}
                     pagination={{ pageSize: 10, showSizeChanger: true, pageSizeOptions: ['10', '20', '50'], showTotal: (total) => `共 ${total} 条` }}
                     dataSource={visibleAdvertised}
                     locale={{ emptyText: merchantsLoaded ? '暂无数据' : '正在加载商家' }}
@@ -1517,6 +1543,12 @@ export default function MyMerchantsPage() {
                     columns={[
                       { title: '商家名称', dataIndex: 'name', width: 220, render: (value: string, row: AdvertisedMerchant) => <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} /> },
                       { title: '平台', dataIndex: 'platformCode', width: 72, render: (value: string) => platformTag(value) },
+                      {
+                        title: '频道',
+                        width: 130,
+                        render: (_: unknown, row: AdvertisedMerchant) =>
+                          channelAccountLabel(accountById.get(row.channelAccountId)),
+                      },
                       { title: 'MID', dataIndex: 'mid', width: 100 },
                       { title: '主营业务', dataIndex: 'categories', width: 140, ellipsis: true, render: (value: string) => blank(value) },
                       { title: '佣金率', dataIndex: 'commRate', width: 110, ellipsis: true, render: (value: string) => blank(value) },
@@ -1610,7 +1642,7 @@ export default function MyMerchantsPage() {
                     className="merchant-table"
                     rowKey={(row) => `${row.channelAccountId}:${row.mid}`}
                     size="middle"
-                    scroll={{ x: 1200 }}
+                    scroll={{ x: 1330 }}
                     loading={discoverLoading && pickRows.length === 0}
                     dataSource={pickRows}
                     rowClassName={(row) =>
@@ -1642,6 +1674,12 @@ export default function MyMerchantsPage() {
                         },
                       },
                       { title: '平台', dataIndex: 'platformCode', width: 72, render: (value: string) => platformTag(value) },
+                      {
+                        title: '频道',
+                        width: 130,
+                        render: (_: unknown, row: DiscoverRow) =>
+                          channelAccountLabel(accountById.get(row.channelAccountId), row.accountName),
+                      },
                       { title: 'MID', dataIndex: 'mid', width: 100 },
                       { title: '主营业务', dataIndex: 'categories', width: 140, ellipsis: true, render: (value: string) => blank(value) },
                       { title: '佣金率', dataIndex: 'commRate', width: 90, render: (value: string) => blank(value) },
@@ -2137,7 +2175,17 @@ export default function MyMerchantsPage() {
               />
             </Form.Item>
             <Form.Item label="联盟账号">
-              <Input value={`${launchMerchant.accountName} / ${launchMerchant.platformCode}`} disabled />
+              <Input
+                value={(() => {
+                  const account = accountById.get(launchMerchant.channelAccountId);
+                  const alias = account?.affiliateAlias?.trim();
+                  const channelId = account?.externalChannelId?.trim();
+                  const base = `${launchMerchant.accountName || account?.displayName || '—'} / ${opsPlatformShort(launchMerchant.platformCode) || launchMerchant.platformCode}`;
+                  const extra = [alias && `序号 ${alias}`, channelId && `Channel ${channelId}`].filter(Boolean).join(' · ');
+                  return extra ? `${base} · ${extra}` : base;
+                })()}
+                disabled
+              />
             </Form.Item>
           </Form>
         )}

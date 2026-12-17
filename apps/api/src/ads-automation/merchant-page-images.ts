@@ -5,7 +5,6 @@ import https from 'https';
 import { isIP } from 'net';
 import axios from 'axios';
 import { sameMerchantHost } from './ads-automation.util';
-import { sameMerchantHost } from './ads-automation.util';
 
 export interface MerchantPageImage {
   url: string;

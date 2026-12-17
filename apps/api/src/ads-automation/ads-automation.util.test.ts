@@ -13,7 +13,9 @@ import {
   buildTrackUrl,
   isCustomerEligible,
   isMerchantHomepageUrl,
+  sameMerchantHost,
   reviewDraftGate,
+  sameMerchantHost,
   softenExcessiveUppercase,
   suggestStructuredSnippetsForMerchant,
   usdToMicros,
@@ -151,6 +153,33 @@ assert.deepStrictEqual(
 assert.ok(isMerchantHomepageUrl('https://www.vietnamairlines.com/', 'https://www.vietnamairlines.com/vn/vi/home'));
 assert.ok(isMerchantHomepageUrl('https://www.vietnamairlines.com/vn/vi/home', 'https://www.vietnamairlines.com/vn/vi/home'));
 assert.ok(!isMerchantHomepageUrl('https://www.vietnamairlines.com/vn/en/book', 'https://www.vietnamairlines.com/vn/vi/home'));
+assert.ok(isMerchantHomepageUrl('https://www.taschen.com/en', 'https://www.taschen.com'));
+assert.ok(isMerchantHomepageUrl('https://www.taschen.com/en-us', 'https://www.taschen.com/'));
+assert.ok(isMerchantHomepageUrl('https://www.taschen.com/us/en', 'https://www.taschen.com'));
+assert.ok(isMerchantHomepageUrl('https://www.taschen.com/', 'https://www.taschen.com/en'));
+assert.ok(!isMerchantHomepageUrl('https://www.taschen.com/en/books', 'https://www.taschen.com'));
+assert.ok(!isMerchantHomepageUrl('https://other.example/en', 'https://www.taschen.com'));
+
+assert.ok(sameMerchantHost('au.rusty.com', 'rusty.com.au'));
+assert.ok(sameMerchantHost('www.au.rusty.com', 'www.rusty.com.au'));
+assert.ok(!sameMerchantHost('au.rusty.com', 'us.rusty.com'));
+assert.ok(!sameMerchantHost('au.rusty.com', 'rusty.com'));
+assert.ok(!sameMerchantHost('shop.rusty.com', 'rusty.com.au'));
+assert.ok(isMerchantHomepageUrl('https://rusty.com.au/', 'https://au.rusty.com'));
+assert.ok(isMerchantHomepageUrl('https://au.rusty.com/', 'https://rusty.com.au/'));
+assert.ok(isMerchantHomepageUrl('https://rusty.com.au/en', 'https://au.rusty.com'));
+assert.ok(!isMerchantHomepageUrl('https://rusty.com.au/collections/boardshorts', 'https://au.rusty.com'));
+
+assert.ok(sameMerchantHost('au.rusty.com', 'rusty.com.au'));
+assert.ok(sameMerchantHost('www.au.rusty.com', 'www.rusty.com.au'));
+assert.ok(sameMerchantHost('uk.example.com', 'example.co.uk'));
+assert.ok(!sameMerchantHost('au.rusty.com', 'us.rusty.com'));
+assert.ok(!sameMerchantHost('au.rusty.com', 'rusty.com'));
+assert.ok(!sameMerchantHost('shop.rusty.com', 'rusty.com.au'));
+assert.ok(isMerchantHomepageUrl('https://rusty.com.au/', 'https://au.rusty.com'));
+assert.ok(isMerchantHomepageUrl('https://au.rusty.com/', 'https://rusty.com.au/'));
+assert.ok(isMerchantHomepageUrl('https://rusty.com.au/en', 'https://au.rusty.com'));
+assert.ok(!isMerchantHomepageUrl('https://rusty.com.au/collections/shorts', 'https://au.rusty.com'));
 
 const missingHomepage = withVerifiedSitelinks({
   ...draft,

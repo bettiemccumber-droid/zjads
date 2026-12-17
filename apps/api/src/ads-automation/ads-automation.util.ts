@@ -1495,8 +1495,90 @@ export function sameMerchantPage(left: string, right: string): boolean {
 }
 
 /**
- * 是否算「官网」落地页：与商家登记网址同页，或同站根路径。
- * 不把商家深链强行改成 / 再比对，避免误判。
+ * 路径是否像语言/国家首页，而不是商品深链。
+ * 例：/、/en、/en-us、/us/en；不认 /en/books、/vn/en/book。
+ */
+export function isLocaleHomepagePath(pathname: string): boolean {
+  const path = (pathname || '').replace(/\/+$/, '') || '/';
+  if (path === '/') return true;
+  const segments = path.split('/').filter(Boolean);
+  if (segments.length === 1) return /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0]);
+  if (segments.length === 2) {
+    return segments.every((part) => /^[a-z]{2}(?:-[a-z]{2})?$/i.test(part));
+  }
+  return false;
+}
+
+/**
+ * 常见国家/地区二级域（去掉 www 后）。用于认 au.brand.com ↔ brand.com.au 这类镜像。
+ */
+const MERCHANT_COUNTRY_CODES = new Set([
+  'ae', 'ar', 'at', 'au', 'be', 'br', 'ca', 'ch', 'cl', 'cn', 'co', 'cz', 'de', 'dk',
+  'es', 'fi', 'fr', 'gb', 'gr', 'hk', 'hu', 'id', 'ie', 'il', 'in', 'it', 'jp', 'kr',
+  'mx', 'my', 'nl', 'no', 'nz', 'pe', 'ph', 'pl', 'pt', 'ro', 'sa', 'se', 'sg', 'th',
+  'tr', 'tw', 'uk', 'us', 'vn', 'za',
+]);
+
+/** 复合公共后缀：com.au / co.uk 等 */
+const MERCHANT_MULTI_TLDS = new Set([
+  'com.au', 'net.au', 'org.au', 'co.uk', 'org.uk', 'me.uk', 'co.nz', 'co.jp', 'co.kr',
+  'com.br', 'com.mx', 'com.sg', 'com.hk', 'com.tw', 'com.tr', 'co.in', 'com.ar', 'com.co',
+]);
+
+type MerchantHostParts = {
+  host: string;
+  brand: string;
+  /** 主机或 ccTLD 里带的国家码；全球站为空 */
+  country: string;
+};
+
+/**
+ * 拆商家主机：品牌名 + 可选国家。www 忽略。
+ */
+export function parseMerchantHost(hostname: string): MerchantHostParts | null {
+  const host = (hostname || '').toLowerCase().replace(/^www\./, '').trim();
+  if (!host || !host.includes('.')) return null;
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length < 2) return null;
+
+  const lastTwo = parts.slice(-2).join('.');
+  if (parts.length >= 3 && MERCHANT_MULTI_TLDS.has(lastTwo)) {
+    const brand = parts[parts.length - 3] || '';
+    const country = parts[parts.length - 1] || '';
+    if (!brand) return null;
+    return { host, brand, country: MERCHANT_COUNTRY_CODES.has(country) ? country : '' };
+  }
+
+  // au.rusty.com → 国家子域 + 品牌 + gTLD
+  if (parts.length >= 3 && MERCHANT_COUNTRY_CODES.has(parts[0])) {
+    return { host, brand: parts[1], country: parts[0] === 'gb' ? 'uk' : parts[0] };
+  }
+
+  // rusty.com / rusty.au
+  const brand = parts[parts.length - 2] || '';
+  const tld = parts[parts.length - 1] || '';
+  if (!brand) return null;
+  const country = MERCHANT_COUNTRY_CODES.has(tld) ? (tld === 'gb' ? 'uk' : tld) : '';
+  return { host, brand, country };
+}
+
+/**
+ * 两主机是否算同一商家站：同主机，或国家子域 ↔ ccTLD 镜像（au.rusty.com ↔ rusty.com.au）。
+ */
+export function sameMerchantHost(leftHost: string, rightHost: string): boolean {
+  const a = parseMerchantHost(leftHost);
+  const b = parseMerchantHost(rightHost);
+  if (!a || !b) return false;
+  if (a.host === b.host) return true;
+  if (!a.brand || a.brand !== b.brand) return false;
+  // 都带国家时必须一致；一边是全球站（无国家）不自动等同地区站，避免误收外区链接
+  if (!a.country || !b.country) return false;
+  return a.country === b.country;
+}
+
+/**
+ * 是否算「官网」落地页：与商家登记网址同页，或同站（含国家镜像域名）根/语言首页。
+ * /en、/en-us 等短语言路径视作官网（如 taschen.com/en），深链仍不算。
  */
 export function isMerchantHomepageUrl(candidate: string, merchantUrl: string): boolean {
   if (sameMerchantPage(candidate, merchantUrl)) return true;
@@ -1505,9 +1587,8 @@ export function isMerchantHomepageUrl(candidate: string, merchantUrl: string): b
     const home = new URL(merchantUrl);
     const pageHost = page.hostname.toLowerCase().replace(/^www\./, '');
     const homeHost = home.hostname.toLowerCase().replace(/^www\./, '');
-    if (pageHost !== homeHost) return false;
-    const path = page.pathname.replace(/\/+$/, '') || '/';
-    return path === '/';
+    if (pageHost !== homeHost && !sameMerchantHost(pageHost, homeHost)) return false;
+    return isLocaleHomepagePath(page.pathname);
   } catch {
     return false;
   }
@@ -1830,7 +1911,8 @@ function sameHostUrl(candidate: string, merchantUrl: string): string {
     if (absolute.protocol !== 'http:' && absolute.protocol !== 'https:') return '';
     const baseHost = base.hostname.toLowerCase().replace(/^www\./, '');
     const host = absolute.hostname.toLowerCase().replace(/^www\./, '');
-    if (host !== baseHost) return '';
+    // 同主机，或国家镜像域名（au.rusty.com ↔ rusty.com.au）都保留
+    if (host !== baseHost && !sameMerchantHost(host, baseHost)) return '';
     absolute.hash = '';
     return absolute.toString();
   } catch {

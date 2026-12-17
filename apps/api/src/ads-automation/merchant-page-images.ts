@@ -4,6 +4,8 @@ import http from 'http';
 import https from 'https';
 import { isIP } from 'net';
 import axios from 'axios';
+import { sameMerchantHost } from './ads-automation.util';
+import { sameMerchantHost } from './ads-automation.util';
 
 export interface MerchantPageImage {
   url: string;
@@ -288,7 +290,7 @@ export function extractMerchantNavLinks(html: string, baseUrl: string): Merchant
       continue;
     }
     if (absolute.protocol !== 'http:' && absolute.protocol !== 'https:') continue;
-    if (normalizeHost(absolute.hostname) !== homeHost) continue;
+    if (normalizeHost(absolute.hostname) !== homeHost && !sameMerchantHost(absolute.hostname, home.hostname)) continue;
     absolute.hash = '';
     if (pageKey(absolute) === homeKey) continue;
     if (isNoiseNavPath(absolute.pathname)) continue;

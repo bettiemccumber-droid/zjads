@@ -28,6 +28,7 @@ import {
   parseRewardooPaidDate,
   parseRewardooPaymentAmount,
   parseRewardooRequestDate,
+  snapRewardooCycleRequestDate,
   type RewardooPaymentRow,
 } from '../collectors/rewardoo-payments.util';
 import { fetchPartnermaticPaymentSummary } from '../collectors/partnermatic-payments.util';
@@ -1351,7 +1352,9 @@ export class CommissionPayoutService {
           if (amount > 0) {
             paymentInProgressUsd += amount;
             const line = this.toRewardooPaymentLine(row, amount);
-            if (!line.requestDate) line.requestDate = today;
+            // 在途缺申请日时按 RW 5/15 档补，禁止落成今天或中间日
+            if (!line.requestDate) line.requestDate = snapRewardooCycleRequestDate(null, today);
+            else line.requestDate = snapRewardooCycleRequestDate(line.requestDate, today);
             payments.push(line);
           }
           continue;
@@ -1366,6 +1369,7 @@ export class CommissionPayoutService {
       /**
        * 可提现：还没申请提现的金额（实机 $4.11）。
        * 在途：已经有提现单号、但还不在已支付列表里的金额（后台 Payment in Progress）。
+       * Summary 补行也要带单号，申请日收到 5/15（例如 12-11 → 12-15）。
        */
       const paidIds = payments
         .filter((p) => isRewardooActualStatus(p.status))
@@ -1379,9 +1383,9 @@ export class CommissionPayoutService {
       if (extraInProgress > 0 && summary) {
         paymentInProgressUsd = roundMoney(summary.inProgressUsd);
         payments.push({
-          paymentId: '',
+          paymentId: summary.inProgressPaymentId || '',
           paidDate: null,
-          requestDate: summary.inProgressRequestDate || today,
+          requestDate: snapRewardooCycleRequestDate(summary.inProgressRequestDate, today),
           amountUsd: extraInProgress,
           status: 'processing',
           type: 'Payment in Progress',

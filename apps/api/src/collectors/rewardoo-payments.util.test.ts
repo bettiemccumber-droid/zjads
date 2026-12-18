@@ -4,8 +4,10 @@ import {
   splitRewardooCommissionSummary,
   coerceRewardooPaymentRows,
   inferRewardooAvailableBalance,
+  isRewardooReceivableStatus,
   parseRewardooPaidDate,
   parseRewardooRequestDate,
+  snapRewardooCycleRequestDate,
   sumRewardooUnpaidCommissionSummary,
   type RewardooPaymentRow,
 } from './rewardoo-payments.util';
@@ -73,6 +75,35 @@ function runTests() {
   );
   assert.equal(split.availableUsd, 4.11);
   assert.equal(split.inProgressUsd, 608.17);
+  assert.equal(split.inProgressPaymentId, '90001');
+
+  assert.equal(snapRewardooCycleRequestDate('2026-12-11'), '2026-12-15');
+  assert.equal(snapRewardooCycleRequestDate('2026-12-18'), '2026-12-15');
+  assert.equal(snapRewardooCycleRequestDate('2026-12-03'), '2026-12-05');
+  assert.equal(snapRewardooCycleRequestDate('2026-12-05'), '2026-12-05');
+  assert.equal(snapRewardooCycleRequestDate('2026-12-15'), '2026-12-15');
+  assert.equal(snapRewardooCycleRequestDate(null, '2026-12-11'), '2026-12-15');
+  assert.ok(isRewardooReceivableStatus('To be paid'));
+  assert.ok(isRewardooReceivableStatus('to_be_paid'));
+
+  /** payment_ymd 是订单日时，不要压过 withdrawal_time */
+  const splitDate = splitRewardooCommissionSummary(
+    [
+      {
+        amount: '532.40',
+        withdrawal_id: '8268095',
+        payment_ymd: '2026-12-11',
+        withdrawal_time: '2026-12-15 00:04:47',
+      },
+    ],
+    [],
+  );
+  assert.equal(splitDate.inProgressRequestDate, '2026-12-15');
+  assert.equal(splitDate.inProgressPaymentId, '8268095');
+  assert.equal(
+    snapRewardooCycleRequestDate(splitDate.inProgressRequestDate),
+    '2026-12-15',
+  );
 
   console.log('rewardoo-payments.util.test.ts: ok');
 }

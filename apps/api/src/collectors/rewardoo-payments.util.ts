@@ -93,7 +93,32 @@ export function parseRewardooPaymentDate(row: RewardooPaymentRow): string | null
 
 export function isRewardooReceivableStatus(status: string): boolean {
   const s = status.trim().toLowerCase();
-  return s === 'processing' || s.includes('pending') || s.includes('progress') || s === 'unpaid';
+  const compact = s.replace(/[\s_-]+/g, '');
+  return (
+    s === 'processing'
+    || s.includes('pending')
+    || s.includes('progress')
+    || s === 'unpaid'
+    || compact === 'tobepaid'
+  );
+}
+
+/**
+ * Rewardoo 提现档期只有 5 号 / 15 号。
+ * Summary 里的中间日（如 12-11）或「今天」不能当申请日，需收到最近一档。
+ * 1–4 → 05；6–14 与 16–月末 → 15；已是 5/15 则保留。
+ */
+export function snapRewardooCycleRequestDate(
+  ymd: string | null | undefined,
+  fallbackYmd?: string | null,
+): string {
+  const raw = String(ymd || fallbackYmd || '').trim().slice(0, 10);
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : new Date().toISOString().slice(0, 10);
+  const ym = base.slice(0, 7);
+  const day = Number(base.slice(8, 10));
+  if (day === 5 || day === 15) return `${ym}-${String(day).padStart(2, '0')}`;
+  if (day < 5) return `${ym}-05`;
+  return `${ym}-15`;
 }
 
 export function isRewardooActualStatus(status: string): boolean {
@@ -324,8 +349,10 @@ export interface RewardooSummaryBalances {
   availableUsd: number;
   /** 已有提现单号、但不在已支付列表里：Payment in Progress */
   inProgressUsd: number;
-  /** 在途明细里最晚的日期，没有则为 null */
+  /** 在途提现申请日（优先 withdrawal_time；中间日会在写入明细时收到 5/15） */
   inProgressRequestDate: string | null;
+  /** 在途提现单号；没有则为空串 */
+  inProgressPaymentId: string;
 }
 
 /**
@@ -342,6 +369,7 @@ export function splitRewardooCommissionSummary(
   let available = 0;
   let inProgress = 0;
   let inProgressRequestDate: string | null = null;
+  let inProgressPaymentId = '';
 
   for (const raw of rows) {
     if (!raw || typeof raw !== 'object') continue;
@@ -359,8 +387,19 @@ export function splitRewardooCommissionSummary(
     if (paid.has(wid)) continue;
 
     inProgress += amount;
+    if (!inProgressPaymentId || wid > inProgressPaymentId) {
+      inProgressPaymentId = wid;
+    }
+    // 申请日优先提现字段；payment_ymd 多是订单日，会误出 12-11 这类中间日
     const ymd = parseYmdFlexible(
-      String(row.payment_ymd ?? row.request_date ?? row.withdrawal_time ?? row.update_time ?? ''),
+      String(
+        row.withdrawal_time
+          ?? row.request_date
+          ?? row.created_date
+          ?? row.update_time
+          ?? row.payment_ymd
+          ?? '',
+      ),
     );
     if (ymd && (!inProgressRequestDate || ymd > inProgressRequestDate)) {
       inProgressRequestDate = ymd;
@@ -372,6 +411,7 @@ export function splitRewardooCommissionSummary(
     availableUsd: round(available),
     inProgressUsd: round(inProgress),
     inProgressRequestDate,
+    inProgressPaymentId,
   };
 }
 

@@ -19,7 +19,7 @@ import { api, type ApiResult } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { parseScopedViewUserId } from '../../utils/team-scope.util';
 import { lastNDaysToYesterday } from '../../utils/date-range.util';
-import { OPS_PLATFORM_SHORT, normalizeOpsPlatform, opsPlatformShort } from '../../utils/opsPlatform';
+import { OPS_PLATFORM_SHORT, opsPlatformShort } from '../../utils/opsPlatform';
 import {
   buildViolationMatchIndex,
   lookupViolationHint,

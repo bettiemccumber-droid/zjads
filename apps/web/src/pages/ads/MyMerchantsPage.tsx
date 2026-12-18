@@ -21,6 +21,11 @@ import { parseScopedViewUserId } from '../../utils/team-scope.util';
 import { lastNDaysToYesterday } from '../../utils/date-range.util';
 import { OPS_PLATFORM_SHORT, normalizeOpsPlatform, opsPlatformShort } from '../../utils/opsPlatform';
 import {
+  buildViolationMatchIndex,
+  lookupViolationHint,
+  type ViolationHint,
+} from '../../utils/merchant-violation-match.util';
+import {
   AD_COUNTRY_OPTIONS,
   AD_LANGUAGE_OPTIONS,
   defaultLanguageForCountry,
@@ -377,12 +382,15 @@ function opsDateText(value?: string) {
 
 /**
  * 选取表上的违规提示。不拦截领取，只标出名单里的商家。
+ * exact=本平台违规；related=其他平台同名/同站已违规。
  */
-function ViolationBadge({ note }: { note?: string }) {
-  const reason = note?.trim();
+function ViolationBadge({ hint }: { hint: ViolationHint }) {
+  const related = hint.kind === 'related';
   return (
-    <Tooltip title={reason || '该商家在违规名单中，领取前请确认'}>
-      <span className="merchant-state merchant-state--violation">违规</span>
+    <Tooltip title={hint.note || (related ? '其他平台已有违规，领取前请确认' : '该商家在违规名单中，领取前请确认')}>
+      <span className={related ? 'merchant-state merchant-state--related-violation' : 'merchant-state merchant-state--violation'}>
+        {related ? '他台违规' : '违规'}
+      </span>
     </Tooltip>
   );
 }
@@ -1005,16 +1013,27 @@ export default function MyMerchantsPage() {
     () => new Set(violationList.map((item) => `${(item.platformCode || '').toLowerCase()}:${item.mid}`)),
     [violationList],
   );
-  const violationNoteByKey = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const item of violationList) {
-      const key = `${normalizeOpsPlatform(item.platformCode)}:${(item.mid || '').trim()}`;
-      const note = item.note?.trim() || '';
-      const prev = map.get(key);
-      if (prev == null || (!prev && note)) map.set(key, note);
-    }
-    return map;
-  }, [violationList]);
+  const violationIndex = useMemo(
+    () => buildViolationMatchIndex(violationList),
+    [violationList],
+  );
+  const violationHintFor = useCallback(
+    (row: { platformCode: string; mid: string; name: string; merchantUrl?: string }) =>
+      lookupViolationHint(violationIndex, row),
+    [violationIndex],
+  );
+  const warnViolationThenLaunch = useCallback(
+    (row: DiscoverRow) => {
+      const hint = violationHintFor(row);
+      if (hint?.kind === 'exact') {
+        message.warning('该商家在本平台违规名单中，请确认后再领取');
+      } else if (hint?.kind === 'related') {
+        message.warning(`其他平台（${hint.platforms.join('、')}）已有违规，本站也很可能违规，请确认后再领取`);
+      }
+      openLaunch(row);
+    },
+    [openLaunch, violationHintFor],
+  );
   const advertisedByKey = useMemo(() => {
     const map = new Map<string, AdvertisedMerchant>();
     for (const item of advertised) {
@@ -1541,7 +1560,20 @@ export default function MyMerchantsPage() {
                       expandedRowRender: (row) => <CampaignList row={row} onStatus={setLocalStatus} />,
                     }}
                     columns={[
-                      { title: '商家名称', dataIndex: 'name', width: 220, render: (value: string, row: AdvertisedMerchant) => <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} /> },
+                      {
+                        title: '商家名称',
+                        dataIndex: 'name',
+                        width: 220,
+                        render: (value: string, row: AdvertisedMerchant) => {
+                          const hint = violationHintFor(row);
+                          return (
+                            <span className="merchant-recommend-name">
+                              <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} />
+                              {hint ? <ViolationBadge hint={hint} /> : null}
+                            </span>
+                          );
+                        },
+                      },
                       { title: '平台', dataIndex: 'platformCode', width: 72, render: (value: string) => platformTag(value) },
                       {
                         title: '频道',
@@ -1645,11 +1677,11 @@ export default function MyMerchantsPage() {
                     scroll={{ x: 1330 }}
                     loading={discoverLoading && pickRows.length === 0}
                     dataSource={pickRows}
-                    rowClassName={(row) =>
-                      violationNoteByKey.has(`${normalizeOpsPlatform(row.platformCode)}:${(row.mid || '').trim()}`)
-                        ? 'merchant-row--violation'
-                        : ''
-                    }
+                    rowClassName={(row) => {
+                      const hint = violationHintFor(row);
+                      if (!hint) return '';
+                      return hint.kind === 'exact' ? 'merchant-row--violation' : 'merchant-row--related-violation';
+                    }}
                     locale={{ emptyText: discoverLoading ? '正在加载商家…' : '暂无数据' }}
                     pagination={discoverPlatform ? {
                       current: discover?.page ?? 1,
@@ -1664,11 +1696,11 @@ export default function MyMerchantsPage() {
                         dataIndex: 'name',
                         width: 240,
                         render: (value: string, row: DiscoverRow) => {
-                          const note = violationNoteByKey.get(`${normalizeOpsPlatform(row.platformCode)}:${(row.mid || '').trim()}`);
+                          const hint = violationHintFor(row);
                           return (
                             <span className="merchant-recommend-name">
                               <MerchantMark name={value} logo={row.logo} merchantUrl={row.merchantUrl} />
-                              {note != null ? <ViolationBadge note={note} /> : null}
+                              {hint ? <ViolationBadge hint={hint} /> : null}
                             </span>
                           );
                         },
@@ -1694,7 +1726,7 @@ export default function MyMerchantsPage() {
                         title: '操作',
                         width: 90,
                         render: (_: unknown, row: DiscoverRow) => (
-                          <Button type="primary" size="small" disabled={!row.merchantUrl} onClick={() => openLaunch(row)}>领取</Button>
+                          <Button type="primary" size="small" disabled={!row.merchantUrl} onClick={() => warnViolationThenLaunch(row)}>领取</Button>
                         ),
                       },
                     ]}

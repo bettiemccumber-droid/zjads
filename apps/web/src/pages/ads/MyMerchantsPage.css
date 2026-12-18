@@ -693,8 +693,17 @@
   background: #fff1f0;
 }
 
+.merchant-state--related-violation {
+  color: #d46b08;
+  background: #fff7e6;
+}
+
 .merchant-table tr.merchant-row--violation > td {
   background: #fff8f7;
+}
+
+.merchant-table tr.merchant-row--related-violation > td {
+  background: #fffaf0;
 }
 
 .promo-nodes {

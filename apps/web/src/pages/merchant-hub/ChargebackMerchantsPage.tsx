@@ -54,6 +54,8 @@ const DATE_PRESETS: { label: string; days: number }[] = [
   { label: '近7天', days: 7 },
   { label: '近30天', days: 30 },
   { label: '近90天', days: 90 },
+  { label: '近半年', days: 180 },
+  { label: '近一年', days: 365 },
 ];
 
 /**

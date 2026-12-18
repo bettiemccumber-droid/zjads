@@ -14,6 +14,7 @@ import AdSourcesPage from './pages/AdSourcesPage';
 import MerchantStatusPage from './pages/MerchantStatusPage';
 import MerchantHubLayout from './pages/merchant-hub/MerchantHubLayout';
 import ChargebackMerchantsPage from './pages/merchant-hub/ChargebackMerchantsPage';
+import SettlementMerchantsPage from './pages/merchant-hub/SettlementMerchantsPage';
 import { merchantHubDefaultPath } from './pages/merchant-hub/merchant-hub.routes';
 import AdminRoute from './components/AdminRoute';
 import AdminHomePage from './pages/admin/AdminHomePage';
@@ -75,6 +76,7 @@ export default function App() {
             <Route index element={<Navigate to={merchantHubDefaultPath()} replace />} />
             <Route path="status" element={<MerchantStatusPage />} />
             <Route path="chargebacks" element={<ChargebackMerchantsPage />} />
+            <Route path="settlements" element={<SettlementMerchantsPage />} />
           </Route>
           <Route
             path="chargeback-analysis"

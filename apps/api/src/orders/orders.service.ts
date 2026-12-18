@@ -32,8 +32,10 @@ export interface OrdersQuery {
   teamWide?: boolean;
   /** 未指定 userId 时汇总本组织全部活跃员工（拒付商家等共享视图） */
   orgWide?: boolean;
-  /** 拒付下钻：按员工/渠道账号拆分（需 merchantId + platformCode） */
+  /** 拒付/结算下钻：按员工/渠道账号拆分（需 merchantId + platformCode） */
   merchantBreakdown?: boolean;
+  /** breakdown 时：settlement=按已结算拆分；默认按拒付 */
+  breakdownFocus?: 'chargeback' | 'settlement';
   channelAccountId?: number;
   platformCode?: string;
   normalizedStatus?: NormalizedStatus;
@@ -287,8 +289,11 @@ export class OrdersService {
       merged.find((m) => m.merchantId === merchantId && m.platformCode === platformCode) ??
       merged[0];
 
+    const settlementFocus = q.breakdownFocus === 'settlement';
     const items = merchants
-      .filter((m) => m.rejectedCommission > 0)
+      .filter((m) =>
+        settlementFocus ? m.confirmedCommission > 0 : m.rejectedCommission > 0,
+      )
       .map((m) => {
         const account =
           m.channelAccountId != null ? accountById.get(m.channelAccountId) : undefined;
@@ -298,10 +303,12 @@ export class OrdersService {
           ownerUsername: account?.ownerUser.username,
         };
       })
-      .sort(
-        (a, b) =>
-          b.rejectedCommission - a.rejectedCommission ||
-          b.rejectionRate - a.rejectionRate,
+      .sort((a, b) =>
+        settlementFocus
+          ? b.confirmedCommission - a.confirmedCommission ||
+            b.settlementRate - a.settlementRate
+          : b.rejectedCommission - a.rejectedCommission ||
+            b.rejectionRate - a.rejectionRate,
       );
 
     const stats = this.aggregateSettlementStats(items);

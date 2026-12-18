@@ -4,6 +4,7 @@ import { Alert, Button, Card, Checkbox, Form, Input, Modal, Popconfirm, Select, 
 import {
   AlertOutlined,
   CalendarOutlined,
+  CheckCircleOutlined,
   FireOutlined,
   InfoCircleOutlined,
   ReloadOutlined,
@@ -36,6 +37,7 @@ import {
   type AdLaunchSettings,
 } from './ad-launch-settings';
 import ChargebackMerchantsPage from '../merchant-hub/ChargebackMerchantsPage';
+import SettlementMerchantsPage from '../merchant-hub/SettlementMerchantsPage';
 import PersonaLibraryModal, { fetchPersonaSummary } from './PersonaLibraryModal';
 import './MyMerchantsPage.css';
 
@@ -1223,6 +1225,11 @@ export default function MyMerchantsPage() {
     [chargebacks],
   );
 
+  const settlementRows = useMemo(
+    () => chargebacks.filter((item) => item.settlementRate > 0),
+    [chargebacks],
+  );
+
   /**
    * 左上角商家数跟随下方当前 Tab，显示对应板块数量。
    */
@@ -1292,6 +1299,16 @@ export default function MyMerchantsPage() {
         chips: 'none' as const,
       };
     }
+    if (tab === 'settlement') {
+      return {
+        title: '结算商家',
+        loaded: settlementLoaded,
+        count: settlementRows.length,
+        label: '有结算',
+        foot: settlementLoaded ? '近 90 天结算率大于 0' : '正在加载结算',
+        chips: 'none' as const,
+      };
+    }
     return {
       title: '我的商家',
       loaded: merchantsLoaded,
@@ -1318,6 +1335,7 @@ export default function MyMerchantsPage() {
     activePromoNode,
     nodeMerchants.length,
     chargebackRows.length,
+    settlementRows.length,
     visibleAdvertised.length,
     enabledCount,
     platformCounts.length,
@@ -2070,6 +2088,15 @@ export default function MyMerchantsPage() {
               key: 'chargeback',
               label: tabLabel(<AlertOutlined />, settlementLoaded ? `拒付商家 (${chargebackRows.length})` : '拒付商家', 'back'),
               children: tab === 'chargeback' ? <ChargebackMerchantsPage /> : null,
+            },
+            {
+              key: 'settlement',
+              label: tabLabel(
+                <CheckCircleOutlined />,
+                settlementLoaded ? `结算商家 (${settlementRows.length})` : '结算商家',
+                'ok',
+              ),
+              children: tab === 'settlement' ? <SettlementMerchantsPage /> : null,
             },
           ]}
         />

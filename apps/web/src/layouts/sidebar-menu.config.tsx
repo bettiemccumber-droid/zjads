@@ -9,6 +9,7 @@ import {
   IdcardOutlined,
   PieChartOutlined,
   AlertOutlined,
+  CheckCircleOutlined,
   SafetyCertificateOutlined,
   ShopOutlined,
   RocketOutlined,
@@ -21,6 +22,7 @@ import type { MenuProps } from 'antd';
 
 export const MERCHANT_HUB_STATUS_KEY = '/merchants/status';
 export const MERCHANT_HUB_CHARGEBACKS_KEY = '/merchants/chargebacks';
+export const MERCHANT_HUB_SETTLEMENTS_KEY = '/merchants/settlements';
 
 type MenuItem = NonNullable<MenuProps['items']>[number];
 
@@ -50,6 +52,11 @@ export function buildEmployeeSidebarMenu(): MenuProps['items'] {
         MERCHANT_HUB_CHARGEBACKS_KEY,
         <AlertOutlined />,
         <Link to="/merchants/chargebacks">拒付商家</Link>,
+      ),
+      item(
+        MERCHANT_HUB_SETTLEMENTS_KEY,
+        <CheckCircleOutlined />,
+        <Link to="/merchants/settlements">结算商家</Link>,
       ),
     ]),
     group('数据中心', [
@@ -179,6 +186,11 @@ export function buildAdminSidebarMenu(): MenuProps['items'] {
         <AlertOutlined />,
         <Link to="/merchants/chargebacks">拒付商家</Link>,
       ),
+      item(
+        MERCHANT_HUB_SETTLEMENTS_KEY,
+        <CheckCircleOutlined />,
+        <Link to="/merchants/settlements">结算商家</Link>,
+      ),
     ]),
   ];
 }
@@ -187,6 +199,9 @@ export function buildAdminSidebarMenu(): MenuProps['items'] {
 export function resolveSidebarSelectedKey(pathname: string, isAdmin: boolean): string {
   if (pathname.startsWith('/merchants/chargebacks')) {
     return MERCHANT_HUB_CHARGEBACKS_KEY;
+  }
+  if (pathname.startsWith('/merchants/settlements')) {
+    return MERCHANT_HUB_SETTLEMENTS_KEY;
   }
   if (pathname.startsWith('/merchants')) {
     return MERCHANT_HUB_STATUS_KEY;

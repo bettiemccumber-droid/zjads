@@ -71,6 +71,16 @@
   background: #cf1322;
 }
 
+.merchant-hub-module__tabs--prominent.is-settlements-active
+  .ant-tabs-tab-active
+  .merchant-hub-tab-label__main {
+  color: #389e0d;
+}
+
+.merchant-hub-module__tabs--prominent.is-settlements-active .ant-tabs-ink-bar {
+  background: #389e0d;
+}
+
 .merchant-hub-module__tabs .ant-tabs-ink-bar {
   height: 3px;
   border-radius: 3px 3px 0 0;
@@ -85,4 +95,15 @@
   .merchant-hub-tab-label--chargebacks
   .merchant-hub-tab-label__main {
   color: #cf1322;
+}
+
+.merchant-hub-tab-label--settlements .merchant-hub-tab-label__main {
+  color: rgba(0, 0, 0, 0.75);
+}
+
+.merchant-hub-module__tabs--prominent
+  .ant-tabs-tab-active
+  .merchant-hub-tab-label--settlements
+  .merchant-hub-tab-label__main {
+  color: #389e0d;
 }

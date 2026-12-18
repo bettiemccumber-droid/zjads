@@ -17,6 +17,7 @@ export interface MerchantHubTabDef {
 export const MERCHANT_HUB_TABS: MerchantHubTabDef[] = [
   { path: 'status', label: '商家状态', subtitle: 'Join · 上架检测', enabled: true },
   { path: 'chargebacks', label: '拒付商家', subtitle: '全员拒付汇总', enabled: true },
+  { path: 'settlements', label: '结算商家', subtitle: '全员结算汇总', enabled: true },
   // 预留，与竞品对齐时可启用：
   // { path: 'active', label: '活跃商家', enabled: false },
   // { path: 'violations', label: '违规商家', enabled: false },

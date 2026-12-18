@@ -1,5 +1,5 @@
 /**
- * æ‹’ä»˜å•†å®¶ Â· å¯¹é½ç«å“è¡¨æ ¼ä¸ç­›é€‰åŒºè§†è§‰
+ * ?‹’ä?˜?•†??? Â? ???é?ç??“??¨? ?ä¸ç­›é€‰?Œ??§†?§‰
  */
 .chargeback-merchants {
   --cb-border: #e8e8e8;
@@ -95,7 +95,7 @@
   background: #f5faff !important;
 }
 
-/* å¹³å°å¾½ç« ï¼ˆä¸ SyncAccountPicker é…è‰²ä¸€è‡´ï¼‰ */
+/* ????°???ç? ??ˆä¸ SyncAccountPicker é…?‰?ä¸€?‡´??‰ */
 .cb-platform-badge {
   display: inline-block;
   min-width: 36px;
@@ -182,7 +182,7 @@
   color: rgba(0, 0, 0, 0.65);
 }
 
-/* æ‹’ä»˜ç‡ + ç¯å½¢è¿›åº¦ */
+/* ?‹’ä?˜ç‡ + ç??????›??? */
 .cb-rate-cell {
   display: inline-flex;
   align-items: center;
@@ -230,4 +230,14 @@
 .chargeback-breakdown-drawer__meta {
   margin-bottom: 12px !important;
   font-size: 13px;
+}
+
+/* ?????????? */
+.cb-rate-ring--ok {
+  background: conic-gradient(#52c41a var(--cb-rate-deg, 0deg), #f0f0f0 0);
+}
+
+.cb-rate-text--ok {
+  color: #389e0d;
+  font-weight: 600;
 }

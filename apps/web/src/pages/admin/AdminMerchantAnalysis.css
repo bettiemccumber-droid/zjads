@@ -146,38 +146,26 @@
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td {
   font-size: 12px;
-  border-bottom: 1px solid #f1f5f9 !important;
+  border-bottom: 1px solid #f3f4f6 !important;
   font-variant-numeric: tabular-nums;
   padding-top: 9px !important;
   padding-bottom: 9px !important;
 }
 
-/* 同一人浅底成块，换人交替 */
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-band-1 > td {
+.merchant-analysis-card-body .ant-table-tbody > tr.ma-row-band-0 > td {
   background: #fff !important;
 }
 
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-band-0 > td {
-  background: #f8fafc !important;
+.merchant-analysis-card-body .ant-table-tbody > tr.ma-row-band-1 > td {
+  background: #fafafa !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr:last-child > td {
   border-bottom: none !important;
 }
 
-/* 换人：顶部分隔线加宽，和上一人切开 */
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start > td {
-  border-top: 2px solid #cbd5e1 !important;
-  padding-top: 12px !important;
-}
-
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start:first-child > td {
-  border-top: none !important;
-  padding-top: 9px !important;
-}
-
 .merchant-analysis-card-body .ant-table-tbody > tr:hover > td {
-  background: #eef2f7 !important;
+  background: #f1f5f9 !important;
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th.ma-col-rejection {
@@ -188,26 +176,14 @@
 .ma-user-name {
   display: inline-block;
   max-width: 80px;
+  color: #0f172a;
+  font-weight: 600;
   font-size: 12px;
   line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: middle;
-}
-
-/* 每人第一行：加粗 + 左侧竖线；后续系列行：同名淡显，不误以为空 */
-.ma-user-name.is-start {
-  color: #0f172a;
-  font-weight: 700;
-  border-left: 3px solid #334155;
-  padding-left: 8px;
-}
-
-.ma-user-name.is-cont {
-  color: #94a3b8;
-  font-weight: 500;
-  padding-left: 11px;
 }
 
 .ma-campaign-name {

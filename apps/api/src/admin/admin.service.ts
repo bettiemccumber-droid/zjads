@@ -743,12 +743,13 @@ export class AdminService {
     }
 
     let merchants = [...merchantMap.values()].map((m) => {
+      // 统计分析：系列按 ROI 降序（同分再比佣金/花费/人名）
       const campaigns = this.mergeMerchantCampaignRows(m.campaigns).sort(
         (a, b) =>
-          a.username.localeCompare(b.username, 'zh-CN') ||
           b.roi - a.roi ||
           b.commission - a.commission ||
-          b.cost - a.cost,
+          b.cost - a.cost ||
+          a.username.localeCompare(b.username, 'zh-CN'),
       );
       const totalBudget = campaigns.reduce((s, c) => s + c.dailyBudget, 0);
       const totalCost = campaigns.reduce((s, c) => s + c.cost, 0);

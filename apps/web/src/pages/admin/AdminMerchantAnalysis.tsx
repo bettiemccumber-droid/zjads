@@ -219,38 +219,19 @@ const dailyColumns: ColumnsType<CampaignDailyRow> = [
   },
 ];
 
-/** 按展示顺序判断是否换人，并打上同人浅底 band */
-function campaignRowClassName(rows: CampaignRow[], index: number) {
-  const record = rows[index];
-  if (!record) return 'ma-campaign-row';
-  const prev = index > 0 ? rows[index - 1] : null;
-  const userChanged = !prev || prev.userId !== record.userId;
-  let userOrd = 0;
-  for (let i = 0; i <= index; i++) {
-    if (i === 0 || rows[i].userId !== rows[i - 1].userId) userOrd += 1;
-  }
-  return `ma-campaign-row${userChanged ? ' ma-user-start' : ''} ma-user-band-${userOrd % 2}`;
+/** 统计分析表按 ROI 排，不做「换人成块」分隔（否则高 ROI 会被人名打散） */
+function campaignRowClassName(_rows: CampaignRow[], index: number) {
+  return `ma-campaign-row ma-row-band-${index % 2}`;
 }
 
-/**
- * 系列表不提供列头排序：列排序会按 ROI 等打散「同一人」，人和广告就分不清。
- * 顺序由接口保证：用户名 → ROI。
- */
-function buildCampaignColumns(rows: CampaignRow[]) {
+/** 系列顺序由接口按 ROI 降序保证；列头仍可点 ROI 重排 */
+function buildCampaignColumns(_rows: CampaignRow[]) {
   return [
   {
     title: '用户',
     dataIndex: 'username',
     width: 88,
-    render: (name: string, _r: CampaignRow, index: number) => {
-      const prev = index > 0 ? rows[index - 1] : null;
-      const isStart = !prev || prev.userId !== rows[index]?.userId;
-      return (
-        <span className={`ma-user-name ${isStart ? 'is-start' : 'is-cont'}`}>
-          {name || '—'}
-        </span>
-      );
-    },
+    render: (name: string) => <span className="ma-user-name">{name || '—'}</span>,
   },
   {
     title: '广告系列',
@@ -354,6 +335,8 @@ function buildCampaignColumns(rows: CampaignRow[]) {
     dataIndex: 'roi',
     width: 64,
     align: 'right' as const,
+    defaultSortOrder: 'descend' as const,
+    sorter: (a: CampaignRow, b: CampaignRow) => a.roi - b.roi,
     render: (v: number) => <span style={{ color: roiColor(v), fontWeight: 600 }}>{v.toFixed(2)}</span>,
   },
   ];

@@ -216,17 +216,35 @@ const dailyColumns: ColumnsType<CampaignDailyRow> = [
   },
 ];
 
+function campaignRowClassName(rows: CampaignRow[], record: CampaignRow, index: number) {
+  const prev = index > 0 ? rows[index - 1] : null;
+  const userChanged = !prev || prev.userId !== record.userId;
+  const band = (() => {
+    let group = 0;
+    for (let i = 0; i <= index; i++) {
+      if (i === 0 || rows[i].userId !== rows[i - 1].userId) group += 1;
+    }
+    return group % 2 === 0 ? 'ma-user-b' : 'ma-user-a';
+  })();
+  return `ma-campaign-row ${band}${userChanged ? ' ma-user-start' : ''}`;
+}
+
 const campaignColumns = [
-  { title: '用户', dataIndex: 'username', width: 88 },
+  {
+    title: '用户',
+    dataIndex: 'username',
+    width: 96,
+    render: (name: string) => <span className="ma-user-name">{name}</span>,
+  },
   {
     title: '广告系列',
     dataIndex: 'campaignName',
     ellipsis: true,
     render: (name: string, r: CampaignRow) => (
-      <span title={name}>
+      <span className="ma-campaign-name" title={name}>
         {name || r.campaignId}
         {r.affiliateAlias ? (
-          <span style={{ marginLeft: 6, color: '#64748b', fontSize: 11 }}>{r.affiliateAlias}</span>
+          <span className="ma-campaign-alias">{r.affiliateAlias}</span>
         ) : null}
       </span>
     ),
@@ -607,6 +625,9 @@ export default function AdminMerchantAnalysis({
                 size="small"
                 scroll={{ x: 1340 }}
                 expandable={expandable}
+                rowClassName={(record, index) =>
+                  campaignRowClassName(m.campaigns, record, index)
+                }
               />
             </div>
           </div>

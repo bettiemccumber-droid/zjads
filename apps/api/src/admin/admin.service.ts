@@ -744,7 +744,11 @@ export class AdminService {
 
     let merchants = [...merchantMap.values()].map((m) => {
       const campaigns = this.mergeMerchantCampaignRows(m.campaigns).sort(
-        (a, b) => b.roi - a.roi || b.commission - a.commission || b.cost - a.cost,
+        (a, b) =>
+          a.username.localeCompare(b.username, 'zh-CN') ||
+          b.roi - a.roi ||
+          b.commission - a.commission ||
+          b.cost - a.cost,
       );
       const totalBudget = campaigns.reduce((s, c) => s + c.dailyBudget, 0);
       const totalCost = campaigns.reduce((s, c) => s + c.cost, 0);

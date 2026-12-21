@@ -219,19 +219,38 @@ const dailyColumns: ColumnsType<CampaignDailyRow> = [
   },
 ];
 
-function campaignRowClassName(rows: CampaignRow[], record: CampaignRow, index: number) {
+/** 按展示顺序判断是否换人，并打上同人浅底 band */
+function campaignRowClassName(rows: CampaignRow[], index: number) {
+  const record = rows[index];
+  if (!record) return 'ma-campaign-row';
   const prev = index > 0 ? rows[index - 1] : null;
   const userChanged = !prev || prev.userId !== record.userId;
-  return `ma-campaign-row${userChanged ? ' ma-user-start' : ''}`;
+  let userOrd = 0;
+  for (let i = 0; i <= index; i++) {
+    if (i === 0 || rows[i].userId !== rows[i - 1].userId) userOrd += 1;
+  }
+  return `ma-campaign-row${userChanged ? ' ma-user-start' : ''} ma-user-band-${userOrd % 2}`;
 }
 
-function buildCampaignColumns(_rows: CampaignRow[]) {
+/**
+ * 系列表不提供列头排序：列排序会按 ROI 等打散「同一人」，人和广告就分不清。
+ * 顺序由接口保证：用户名 → ROI。
+ */
+function buildCampaignColumns(rows: CampaignRow[]) {
   return [
   {
     title: '用户',
     dataIndex: 'username',
     width: 88,
-    render: (name: string) => <span className="ma-user-name">{name || '—'}</span>,
+    render: (name: string, _r: CampaignRow, index: number) => {
+      const prev = index > 0 ? rows[index - 1] : null;
+      const isStart = !prev || prev.userId !== rows[index]?.userId;
+      return (
+        <span className={`ma-user-name ${isStart ? 'is-start' : 'is-cont'}`}>
+          {name || '—'}
+        </span>
+      );
+    },
   },
   {
     title: '广告系列',
@@ -251,7 +270,6 @@ function buildCampaignColumns(_rows: CampaignRow[]) {
     dataIndex: 'isOnline',
     width: 80,
     align: 'center' as const,
-    sorter: (a: CampaignRow, b: CampaignRow) => Number(b.isOnline) - Number(a.isOnline),
     render: (online: boolean) => onlineTag(online),
   },
   {
@@ -259,7 +277,6 @@ function buildCampaignColumns(_rows: CampaignRow[]) {
     dataIndex: 'activeDays',
     width: 88,
     align: 'right' as const,
-    sorter: (a: CampaignRow, b: CampaignRow) => a.activeDays - b.activeDays,
     render: (v: number) => `${v || 0}天`,
   },
   {
@@ -309,7 +326,6 @@ function buildCampaignColumns(_rows: CampaignRow[]) {
     width: 88,
     align: 'center' as const,
     className: 'ma-col-rejection',
-    sorter: (a: CampaignRow, b: CampaignRow) => a.rejectionRate - b.rejectionRate,
     render: (v: number) => rejectionRateText(v),
   },
   {
@@ -338,8 +354,6 @@ function buildCampaignColumns(_rows: CampaignRow[]) {
     dataIndex: 'roi',
     width: 64,
     align: 'right' as const,
-    defaultSortOrder: 'descend' as const,
-    sorter: (a: CampaignRow, b: CampaignRow) => a.roi - b.roi,
     render: (v: number) => <span style={{ color: roiColor(v), fontWeight: 600 }}>{v.toFixed(2)}</span>,
   },
   ];
@@ -684,9 +698,7 @@ export default function AdminMerchantAnalysis({
                 size="small"
                 scroll={{ x: 1340 }}
                 expandable={expandable}
-                rowClassName={(record, index) =>
-                  campaignRowClassName(m.campaigns, record, index)
-                }
+                rowClassName={(_record, index) => campaignRowClassName(m.campaigns, index)}
               />
             </div>
           </div>

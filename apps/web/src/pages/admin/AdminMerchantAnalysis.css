@@ -146,21 +146,29 @@
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td {
   font-size: 12px;
-  border-bottom: 1px solid #f3f4f6 !important;
+  border-bottom: 1px solid #f1f5f9 !important;
   font-variant-numeric: tabular-nums;
   padding-top: 9px !important;
   padding-bottom: 9px !important;
+}
+
+/* 同一人浅底成块，换人交替 */
+.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-band-1 > td {
   background: #fff !important;
+}
+
+.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-band-0 > td {
+  background: #f8fafc !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr:last-child > td {
   border-bottom: none !important;
 }
 
-/* 换人：上方留白 + 细线，不再整行换色 */
+/* 换人：顶部分隔线加宽，和上一人切开 */
 .merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start > td {
-  border-top: 1px solid #e5e7eb !important;
-  padding-top: 14px !important;
+  border-top: 2px solid #cbd5e1 !important;
+  padding-top: 12px !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start:first-child > td {
@@ -169,7 +177,7 @@
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr:hover > td {
-  background: #f8fafc !important;
+  background: #eef2f7 !important;
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th.ma-col-rejection {
@@ -177,15 +185,9 @@
   background: #fafafa !important;
 }
 
-.merchant-analysis-card-body .ant-table-tbody > tr > td.ma-col-rejection {
-  background: transparent !important;
-}
-
 .ma-user-name {
   display: inline-block;
   max-width: 80px;
-  color: #0f172a;
-  font-weight: 600;
   font-size: 12px;
   line-height: 1.3;
   overflow: hidden;
@@ -194,9 +196,18 @@
   vertical-align: middle;
 }
 
-.ma-user-start .ma-user-name {
-  border-left: 2px solid #64748b;
+/* 每人第一行：加粗 + 左侧竖线；后续系列行：同名淡显，不误以为空 */
+.ma-user-name.is-start {
+  color: #0f172a;
+  font-weight: 700;
+  border-left: 3px solid #334155;
   padding-left: 8px;
+}
+
+.ma-user-name.is-cont {
+  color: #94a3b8;
+  font-weight: 500;
+  padding-left: 11px;
 }
 
 .ma-campaign-name {

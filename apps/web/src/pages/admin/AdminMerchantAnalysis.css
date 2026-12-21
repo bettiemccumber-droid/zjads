@@ -7,12 +7,11 @@
 }
 
 .merchant-analysis-card {
-  margin-bottom: 20px;
-  border: 1px solid #dbe2ea;
-  border-radius: 10px;
+  margin-bottom: 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
   overflow: hidden;
   background: #fff;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
 .merchant-analysis-card-header {
@@ -20,45 +19,45 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 20px;
-  padding: 12px 16px;
-  background: #eef2f7;
-  border-bottom: 1px solid #dbe2ea;
+  gap: 10px 16px;
+  padding: 11px 16px;
+  background: #fff;
+  border-bottom: 1px solid #eef0f3;
   color: #0f172a;
 }
 
 .merchant-analysis-card-title {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 14px;
+  gap: 8px;
+  font-size: 13px;
   font-weight: 600;
   min-width: 0;
 }
 
 .ma-rank {
-  color: #64748b;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 
 .ma-mid {
-  letter-spacing: 0.01em;
+  color: #0f172a;
 }
 
 .ma-live {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-left: 2px;
-  padding: 0;
+  gap: 5px;
+  margin-left: 4px;
   font-size: 12px;
   font-weight: 500;
   color: #64748b;
 }
 
 .ma-live i {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #94a3b8;
 }
@@ -69,7 +68,6 @@
 
 .ma-live.is-on i {
   background: #22c55e;
-  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
 .ma-live.is-off {
@@ -83,22 +81,30 @@
 .merchant-analysis-card-metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 18px;
-  font-size: 13px;
+  align-items: center;
+  gap: 0;
+  font-size: 12px;
 }
 
 .merchant-analysis-card-metrics > span {
   display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px;
   white-space: nowrap;
+  padding: 0 12px;
+  border-left: 1px solid #eef0f3;
+}
+
+.merchant-analysis-card-metrics > span:first-child {
+  border-left: none;
+  padding-left: 0;
 }
 
 .merchant-analysis-card-metrics em {
   font-style: normal;
   font-size: 11px;
   color: #94a3b8;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .merchant-analysis-card-metrics strong {
@@ -112,7 +118,7 @@
 }
 
 .ma-metric-rejection--ok strong {
-  color: #64748b;
+  color: #94a3b8;
 }
 
 .ma-metric-rejection--mild strong {
@@ -129,78 +135,78 @@
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th {
-  background: #f3f5f8 !important;
-  font-size: 12px;
-  font-weight: 600;
-  color: #64748b;
-  border-bottom: 1px solid #dbe2ea !important;
+  background: #fafafa !important;
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+  border-bottom: 1px solid #eef0f3 !important;
+  padding-top: 8px !important;
+  padding-bottom: 8px !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td {
   font-size: 12px;
-  border-bottom: 1px solid #e8edf3 !important;
+  border-bottom: 1px solid #f3f4f6 !important;
   font-variant-numeric: tabular-nums;
-  padding-top: 10px !important;
-  padding-bottom: 10px !important;
+  padding-top: 9px !important;
+  padding-bottom: 9px !important;
+  background: #fff !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr:last-child > td {
   border-bottom: none !important;
 }
 
-/* 同一人一组底色交替；换人时加粗顶线 */
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-a > td {
-  background: #fff !important;
-}
-
-.merchant-analysis-card-body .ant-table-tbody > tr.ma-user-b > td {
-  background: #f5f8fc !important;
-}
-
+/* 换人：上方留白 + 细线，不再整行换色 */
 .merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start > td {
-  border-top: 2px solid #cbd5e1 !important;
+  border-top: 1px solid #e5e7eb !important;
+  padding-top: 14px !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr.ma-user-start:first-child > td {
   border-top: none !important;
+  padding-top: 9px !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr:hover > td {
-  background: #e8f1ff !important;
+  background: #f8fafc !important;
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th.ma-col-rejection {
   color: #b91c1c;
-  background: #fff5f5 !important;
+  background: #fafafa !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td.ma-col-rejection {
-  background: transparent;
+  background: transparent !important;
 }
 
 .ma-user-name {
   display: inline-block;
-  max-width: 88px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: #e2e8f0;
+  max-width: 80px;
   color: #0f172a;
   font-weight: 600;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: middle;
+  border-left: 2px solid #64748b;
+  padding-left: 8px;
 }
 
-.ma-user-b .ma-user-name {
-  background: #dbeafe;
-  color: #1e3a8a;
+.ma-user-repeat {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  margin-left: 0;
+  background: #e5e7eb;
+  vertical-align: middle;
 }
 
 .ma-campaign-name {
-  color: #334155;
+  color: #475569;
 }
 
 .ma-campaign-alias {
@@ -209,11 +215,10 @@
   font-size: 11px;
 }
 
-/* 状态：文字 + 圆点，不再用厚胶囊 */
 .ma-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -244,7 +249,6 @@
   background: #f59e0b;
 }
 
-/* 拒付率：靠字色分级，仅高危轻微底色 */
 .ma-rejection {
   display: inline-block;
   font-size: 12px;
@@ -268,38 +272,37 @@
 }
 
 .ma-rejection--danger {
-  color: #fff;
-  background: #dc2626;
-  padding: 2px 8px;
-  border-radius: 4px;
+  color: #dc2626;
   font-weight: 700;
 }
 
 .ma-daily-panel {
-  margin: 6px 12px 10px 40px;
-  padding: 10px 12px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  border-left: 3px solid #64748b;
+  margin: 4px 16px 12px 48px;
+  padding: 8px 10px;
+  background: #fafafa;
+  border: 1px solid #eef0f3;
   border-radius: 6px;
 }
 
 .ma-daily-panel__title {
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: #475569;
-  font-weight: 600;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 500;
 }
 
 .ma-daily-panel .ant-table-thead > tr > th {
-  background: #e2e8f0 !important;
+  background: #f3f4f6 !important;
   font-size: 11px;
+  color: #94a3b8;
 }
 
 .ma-daily-panel .ant-table-tbody > tr > td {
   font-size: 12px;
-  background: #fff;
-  border-bottom: 1px solid #e2e8f0 !important;
+  background: #fff !important;
+  border-bottom: 1px solid #f3f4f6 !important;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
 }
 
 .ma-day {
@@ -324,7 +327,7 @@
 }
 
 .merchant-export-btn {
-  background: #16a34a !important;
+  background: #0f172a !important;
   border: none !important;
   color: #fff !important;
   font-weight: 500;
@@ -332,6 +335,6 @@
 }
 
 .merchant-export-btn:hover {
-  background: #15803d !important;
+  background: #1e293b !important;
   color: #fff !important;
 }

@@ -219,22 +219,22 @@ const dailyColumns: ColumnsType<CampaignDailyRow> = [
 function campaignRowClassName(rows: CampaignRow[], record: CampaignRow, index: number) {
   const prev = index > 0 ? rows[index - 1] : null;
   const userChanged = !prev || prev.userId !== record.userId;
-  const band = (() => {
-    let group = 0;
-    for (let i = 0; i <= index; i++) {
-      if (i === 0 || rows[i].userId !== rows[i - 1].userId) group += 1;
-    }
-    return group % 2 === 0 ? 'ma-user-b' : 'ma-user-a';
-  })();
-  return `ma-campaign-row ${band}${userChanged ? ' ma-user-start' : ''}`;
+  return `ma-campaign-row${userChanged ? ' ma-user-start' : ''}`;
 }
 
-const campaignColumns = [
+function buildCampaignColumns(rows: CampaignRow[]) {
+  return [
   {
     title: '用户',
     dataIndex: 'username',
-    width: 96,
-    render: (name: string) => <span className="ma-user-name">{name}</span>,
+    width: 88,
+    render: (name: string, r: CampaignRow, index: number) => {
+      const prev = index > 0 ? rows[index - 1] : null;
+      if (prev && prev.userId === r.userId) {
+        return <span className="ma-user-repeat" aria-hidden />;
+      }
+      return <span className="ma-user-name">{name}</span>;
+    },
   },
   {
     title: '广告系列',
@@ -345,7 +345,8 @@ const campaignColumns = [
     sorter: (a: CampaignRow, b: CampaignRow) => a.roi - b.roi,
     render: (v: number) => <span style={{ color: roiColor(v), fontWeight: 600 }}>{v.toFixed(2)}</span>,
   },
-];
+  ];
+}
 
 /**
  * 管理员全公司商家分析：按商家 ID 聚合，展示各员工广告系列明细
@@ -623,7 +624,7 @@ export default function AdminMerchantAnalysis({
               <Table
                 rowKey={campaignRowKey}
                 dataSource={m.campaigns}
-                columns={campaignColumns}
+                columns={buildCampaignColumns(m.campaigns)}
                 pagination={false}
                 size="small"
                 scroll={{ x: 1340 }}

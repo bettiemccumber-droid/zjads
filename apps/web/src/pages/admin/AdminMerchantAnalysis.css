@@ -89,6 +89,77 @@
   font-size: 12px;
 }
 
+.merchant-analysis-card-body .ant-table-thead > tr > th.ma-col-rejection {
+  color: #b91c1c;
+  background: #fef2f2;
+  font-weight: 700;
+}
+
+.merchant-analysis-card-body .ant-table-tbody > tr > td.ma-col-rejection {
+  background: #fff7f7;
+}
+
+.ma-rejection {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.ma-rejection--ok {
+  color: #64748b;
+  background: #f1f5f9;
+}
+
+.ma-rejection--mild {
+  color: #c2410c;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+}
+
+.ma-rejection--warn {
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+
+.ma-rejection--danger {
+  color: #fff;
+  background: #dc2626;
+  border: 1px solid #b91c1c;
+  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
+}
+
+.ma-header-rejection {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.ma-header-rejection--ok {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.ma-header-rejection--mild {
+  background: rgba(251, 146, 60, 0.35);
+}
+
+.ma-header-rejection--warn,
+.ma-header-rejection--danger {
+  background: rgba(248, 113, 113, 0.45);
+}
+
+.ma-header-rejection strong {
+  font-size: 14px;
+}
+
 .merchant-analysis-empty {
   padding: 48px 0;
   text-align: center;

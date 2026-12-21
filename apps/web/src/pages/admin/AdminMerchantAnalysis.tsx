@@ -70,13 +70,21 @@ function money(v: number): string {
   return `$${v.toFixed(2)}`;
 }
 
-/** 拒付率：≥25% 标红 */
+/** 拒付率分级：0 淡、有拒付即提示、≥10 警告、≥25 危险 */
+function rejectionTone(rate: number): 'ok' | 'mild' | 'warn' | 'danger' {
+  if (rate >= 25) return 'danger';
+  if (rate >= 10) return 'warn';
+  if (rate > 0) return 'mild';
+  return 'ok';
+}
+
 function rejectionRateText(rate: number) {
-  const label = `${Number(rate).toFixed(1)}%`;
-  if (rate >= 25) {
-    return <span style={{ color: '#dc2626', fontWeight: 600 }}>{label}</span>;
-  }
-  return label;
+  const tone = rejectionTone(rate);
+  return (
+    <span className={`ma-rejection ma-rejection--${tone}`}>
+      {Number(rate).toFixed(1)}%
+    </span>
+  );
 }
 
 function onlineTag(online: boolean) {
@@ -160,6 +168,15 @@ const campaignColumns = [
     render: (v: number) => money(v),
   },
   {
+    title: '拒付率',
+    dataIndex: 'rejectionRate',
+    width: 88,
+    align: 'center' as const,
+    className: 'ma-col-rejection',
+    sorter: (a: CampaignRow, b: CampaignRow) => a.rejectionRate - b.rejectionRate,
+    render: (v: number) => rejectionRateText(v),
+  },
+  {
     title: 'CR',
     dataIndex: 'cr',
     width: 64,
@@ -188,14 +205,6 @@ const campaignColumns = [
     defaultSortOrder: 'descend' as const,
     sorter: (a: CampaignRow, b: CampaignRow) => a.roi - b.roi,
     render: (v: number) => <span style={{ color: roiColor(v), fontWeight: 600 }}>{v.toFixed(2)}</span>,
-  },
-  {
-    title: '拒付率',
-    dataIndex: 'rejectionRate',
-    width: 80,
-    align: 'right' as const,
-    sorter: (a: CampaignRow, b: CampaignRow) => a.rejectionRate - b.rejectionRate,
-    render: (v: number) => rejectionRateText(v),
   },
 ];
 
@@ -342,14 +351,11 @@ export default function AdminMerchantAnalysis({
                 <span>
                   总佣金<strong>{money(m.totalCommission)}</strong>
                 </span>
-                <span>
-                  总ROI<strong style={{ color: roiColor(m.roi) }}>{m.roi.toFixed(2)}</strong>
+                <span className={`ma-header-rejection ma-header-rejection--${rejectionTone(m.rejectionRate)}`}>
+                  拒付率<strong>{m.rejectionRate.toFixed(1)}%</strong>
                 </span>
                 <span>
-                  拒付率
-                  <strong style={{ color: m.rejectionRate >= 25 ? '#dc2626' : undefined }}>
-                    {m.rejectionRate.toFixed(1)}%
-                  </strong>
+                  总ROI<strong style={{ color: roiColor(m.roi) }}>{m.roi.toFixed(2)}</strong>
                 </span>
               </div>
             </div>

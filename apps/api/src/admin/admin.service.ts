@@ -643,6 +643,8 @@ export class AdminService {
       cost: number;
       orderCount: number;
       commission: number;
+      rejectedCommission: number;
+      rejectionRate: number;
       affiliateClicks: number;
       cr: number;
       epc: number;
@@ -655,7 +657,9 @@ export class AdminService {
       totalBudget: number;
       totalCost: number;
       totalCommission: number;
+      totalRejectedCommission: number;
       totalOrders: number;
+      rejectionRate: number;
       roi: number;
       campaigns: CampaignRow[];
     };
@@ -684,7 +688,9 @@ export class AdminService {
             totalBudget: 0,
             totalCost: 0,
             totalCommission: 0,
+            totalRejectedCommission: 0,
             totalOrders: 0,
+            rejectionRate: 0,
             roi: 0,
             campaigns: [],
           });
@@ -694,11 +700,14 @@ export class AdminService {
         const clicks = c.clicks ?? 0;
         const cost = Number(c.cost ?? 0);
         const commission = Number(c.commission ?? 0);
+        const rejectedCommission = Number(c.rejectedCommission ?? 0);
         const orders = c.orderCount ?? 0;
         const cr = clicks > 0 ? (orders / clicks) * 100 : 0;
         const epc = clicks > 0 ? commission / clicks : 0;
         const cpc = clicks > 0 ? cost / clicks : 0;
         const roi = cost > 0 ? (commission - cost) / cost : 0;
+        const rejectionRate =
+          commission > 0 ? Math.round((rejectedCommission / commission) * 1000) / 10 : 0;
 
         group.campaigns.push({
           userId: emp.id,
@@ -712,6 +721,8 @@ export class AdminService {
           cost,
           orderCount: orders,
           commission,
+          rejectedCommission,
+          rejectionRate,
           affiliateClicks: c.affiliateClicks ?? 0,
           cr: Math.round(cr * 100) / 100,
           epc: Math.round(epc * 10000) / 10000,
@@ -728,13 +739,19 @@ export class AdminService {
       const totalBudget = campaigns.reduce((s, c) => s + c.dailyBudget, 0);
       const totalCost = campaigns.reduce((s, c) => s + c.cost, 0);
       const totalCommission = campaigns.reduce((s, c) => s + c.commission, 0);
+      const totalRejectedCommission = campaigns.reduce((s, c) => s + c.rejectedCommission, 0);
       const totalOrders = campaigns.reduce((s, c) => s + c.orderCount, 0);
       return {
         merchantId: m.merchantId,
         totalBudget,
         totalCost,
         totalCommission,
+        totalRejectedCommission,
         totalOrders,
+        rejectionRate:
+          totalCommission > 0
+            ? Math.round((totalRejectedCommission / totalCommission) * 1000) / 10
+            : 0,
         roi:
           totalCost > 0
             ? Math.round(((totalCommission - totalCost) / totalCost) * 100) / 100
@@ -763,6 +780,7 @@ export class AdminService {
       totalBudget: Math.round(m.totalBudget * 100) / 100,
       totalCost: Math.round(m.totalCost * 100) / 100,
       totalCommission: Math.round(m.totalCommission * 100) / 100,
+      totalRejectedCommission: Math.round(m.totalRejectedCommission * 100) / 100,
     });
 
     if (opts.exportAll) {
@@ -796,6 +814,8 @@ export class AdminService {
       cost: number;
       orderCount: number;
       commission: number;
+      rejectedCommission: number;
+      rejectionRate: number;
       affiliateClicks: number;
       cr: number;
       epc: number;
@@ -820,14 +840,17 @@ export class AdminService {
       prev.cost += row.cost;
       prev.orderCount += row.orderCount;
       prev.commission += row.commission;
+      prev.rejectedCommission += row.rejectedCommission;
       prev.affiliateClicks += row.affiliateClicks;
       if (row.cost > prev.cost) prev.campaignId = row.campaignId;
 
-      const { clicks, cost, commission, orderCount } = prev;
+      const { clicks, cost, commission, rejectedCommission, orderCount } = prev;
       prev.cr = clicks > 0 ? Math.round((orderCount / clicks) * 10000) / 100 : 0;
       prev.epc = clicks > 0 ? Math.round((commission / clicks) * 10000) / 10000 : 0;
       prev.cpc = clicks > 0 ? Math.round((cost / clicks) * 10000) / 10000 : 0;
       prev.roi = cost > 0 ? Math.round(((commission - cost) / cost) * 100) / 100 : 0;
+      prev.rejectionRate =
+        commission > 0 ? Math.round((rejectedCommission / commission) * 1000) / 10 : 0;
     }
 
     return [...map.values()];

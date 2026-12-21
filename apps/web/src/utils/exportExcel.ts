@@ -7,7 +7,9 @@ export interface MerchantAnalysisExportItem {
   totalBudget: number;
   totalCost: number;
   totalCommission: number;
+  totalRejectedCommission?: number;
   totalOrders: number;
+  rejectionRate?: number;
   roi: number;
   campaigns: Array<{
     username: string;
@@ -20,6 +22,8 @@ export interface MerchantAnalysisExportItem {
     cost: number;
     orderCount: number;
     commission: number;
+    rejectedCommission?: number;
+    rejectionRate?: number;
     cr: number;
     epc: number;
     cpc: number;
@@ -27,7 +31,7 @@ export interface MerchantAnalysisExportItem {
   }>;
 }
 
-const MERCHANT_SHEET_COLS = 13;
+const MERCHANT_SHEET_COLS = 14;
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -110,7 +114,22 @@ export async function exportMerchantAnalysisExcel(
   setCell(ws.getCell(2, 1), `日期范围: ${startDate} 至 ${endDate}`, { align: 'center' });
   ws.getRow(2).height = 22;
 
-  const headers = ['商家ID', '用户', '广告系列', '预算', '展示', '点击', '广告费', '订单', '佣金', 'CR', 'EPC', 'CPC', 'ROI'];
+  const headers = [
+    '商家ID',
+    '用户',
+    '广告系列',
+    '预算',
+    '展示',
+    '点击',
+    '广告费',
+    '订单',
+    '佣金',
+    'CR',
+    'EPC',
+    'CPC',
+    'ROI',
+    '拒付率',
+  ];
   const headerRow = ws.getRow(3);
   headerRow.height = 24;
   headers.forEach((label, i) => {
@@ -128,6 +147,11 @@ export async function exportMerchantAnalysisExcel(
     const cr = totalClicks > 0 ? (m.totalOrders / totalClicks) * 100 : 0;
     const epc = totalClicks > 0 ? m.totalCommission / totalClicks : 0;
     const cpc = totalClicks > 0 ? m.totalCost / totalClicks : 0;
+    const rejectionRate =
+      m.rejectionRate ??
+      (m.totalCommission > 0
+        ? ((m.totalRejectedCommission ?? 0) / m.totalCommission) * 100
+        : 0);
 
     const sumRow = ws.getRow(rowIdx);
     sumRow.height = 26;
@@ -142,7 +166,13 @@ export async function exportMerchantAnalysisExcel(
       sumRow.getCell(c).border = THIN_BORDER;
     }
 
-    const summaryMetrics: Array<{ col: number; value: number; fmt: string; roi?: boolean }> = [
+    const summaryMetrics: Array<{
+      col: number;
+      value: number;
+      fmt: string;
+      roi?: boolean;
+      danger?: boolean;
+    }> = [
       { col: 4, value: m.totalBudget, fmt: MONEY_FMT },
       { col: 5, value: totalImpressions, fmt: NUM_FMT },
       { col: 6, value: totalClicks, fmt: NUM_FMT },
@@ -153,13 +183,16 @@ export async function exportMerchantAnalysisExcel(
       { col: 11, value: epc, fmt: MONEY_FMT },
       { col: 12, value: cpc, fmt: MONEY_FMT },
       { col: 13, value: m.roi, fmt: ROI_FMT, roi: true },
+      { col: 14, value: rejectionRate, fmt: PCT_FMT, danger: rejectionRate >= 25 },
     ];
 
     for (const metric of summaryMetrics) {
       const cell = sumRow.getCell(metric.col);
       const font = metric.roi
         ? { bold: true, ...roiFont(metric.value) }
-        : { bold: true, color: { argb: 'FFFFFFFF' } };
+        : metric.danger
+          ? { bold: true, color: { argb: 'FFDC2626' } }
+          : { bold: true, color: { argb: 'FFFFFFFF' } };
       setCell(cell, metric.value, {
         font,
         fill: SUMMARY_FILL,
@@ -173,6 +206,9 @@ export async function exportMerchantAnalysisExcel(
       const detailRow = ws.getRow(rowIdx);
       detailRow.height = 22;
       const userLabel = c.affiliateAlias ? `${c.username}, ${c.affiliateAlias}` : c.username;
+      const rowRejection =
+        c.rejectionRate ??
+        (c.commission > 0 ? ((c.rejectedCommission ?? 0) / c.commission) * 100 : 0);
 
       setCell(detailRow.getCell(1), m.merchantId, { align: 'center' });
       setCell(detailRow.getCell(2), userLabel, { align: 'left' });
@@ -187,6 +223,10 @@ export async function exportMerchantAnalysisExcel(
       setCell(detailRow.getCell(11), c.epc, { numFmt: MONEY_FMT });
       setCell(detailRow.getCell(12), c.cpc, { numFmt: MONEY_FMT });
       setCell(detailRow.getCell(13), c.roi, { numFmt: ROI_FMT, font: roiFont(c.roi) });
+      setCell(detailRow.getCell(14), rowRejection, {
+        numFmt: PCT_FMT,
+        font: rowRejection >= 25 ? { color: { argb: 'FFDC2626' }, bold: true } : undefined,
+      });
 
       rowIdx++;
     }
@@ -206,6 +246,7 @@ export async function exportMerchantAnalysisExcel(
     { width: 10 },
     { width: 10 },
     { width: 8 },
+    { width: 10 },
   ];
 
   const buffer = await wb.xlsx.writeBuffer();

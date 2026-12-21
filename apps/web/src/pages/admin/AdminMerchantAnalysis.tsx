@@ -17,6 +17,8 @@ interface CampaignRow {
   cost: number;
   orderCount: number;
   commission: number;
+  rejectedCommission: number;
+  rejectionRate: number;
   affiliateClicks: number;
   cr: number;
   epc: number;
@@ -30,7 +32,9 @@ interface MerchantItem {
   totalBudget: number;
   totalCost: number;
   totalCommission: number;
+  totalRejectedCommission: number;
   totalOrders: number;
+  rejectionRate: number;
   roi: number;
   campaigns: CampaignRow[];
 }
@@ -57,6 +61,15 @@ function roiColor(v: number): string {
 
 function money(v: number): string {
   return `$${v.toFixed(2)}`;
+}
+
+/** 拒付率：≥25% 标红 */
+function rejectionRateText(rate: number) {
+  const label = `${Number(rate).toFixed(1)}%`;
+  if (rate >= 25) {
+    return <span style={{ color: '#dc2626', fontWeight: 600 }}>{label}</span>;
+  }
+  return label;
 }
 
 const campaignColumns = [
@@ -144,6 +157,14 @@ const campaignColumns = [
     defaultSortOrder: 'descend' as const,
     sorter: (a: CampaignRow, b: CampaignRow) => a.roi - b.roi,
     render: (v: number) => <span style={{ color: roiColor(v), fontWeight: 600 }}>{v.toFixed(2)}</span>,
+  },
+  {
+    title: '拒付率',
+    dataIndex: 'rejectionRate',
+    width: 80,
+    align: 'right' as const,
+    sorter: (a: CampaignRow, b: CampaignRow) => a.rejectionRate - b.rejectionRate,
+    render: (v: number) => rejectionRateText(v),
   },
 ];
 
@@ -285,6 +306,12 @@ export default function AdminMerchantAnalysis({
                 <span>
                   总ROI<strong style={{ color: roiColor(m.roi) }}>{m.roi.toFixed(2)}</strong>
                 </span>
+                <span>
+                  拒付率
+                  <strong style={{ color: m.rejectionRate >= 25 ? '#dc2626' : undefined }}>
+                    {m.rejectionRate.toFixed(1)}%
+                  </strong>
+                </span>
               </div>
             </div>
             <div className="merchant-analysis-card-body">
@@ -294,7 +321,7 @@ export default function AdminMerchantAnalysis({
                 columns={campaignColumns}
                 pagination={false}
                 size="small"
-                scroll={{ x: 1100 }}
+                scroll={{ x: 1180 }}
               />
             </div>
           </div>

@@ -11,6 +11,9 @@ interface CampaignRow {
   campaignId: string;
   campaignName: string;
   affiliateAlias: string;
+  campaignStatus: string;
+  isOnline: boolean;
+  activeDays: number;
   dailyBudget: number;
   impressions: number;
   clicks: number;
@@ -34,6 +37,10 @@ interface MerchantItem {
   totalCommission: number;
   totalRejectedCommission: number;
   totalOrders: number;
+  campaignCount: number;
+  onlineCampaignCount: number;
+  isOnline: boolean;
+  maxActiveDays: number;
   rejectionRate: number;
   roi: number;
   campaigns: CampaignRow[];
@@ -72,6 +79,14 @@ function rejectionRateText(rate: number) {
   return label;
 }
 
+function onlineTag(online: boolean) {
+  return (
+    <span className={`ma-status ${online ? 'is-on' : 'is-off'}`}>
+      {online ? '在线' : '已暂停'}
+    </span>
+  );
+}
+
 const campaignColumns = [
   { title: '用户', dataIndex: 'username', width: 88 },
   {
@@ -86,6 +101,22 @@ const campaignColumns = [
         ) : null}
       </span>
     ),
+  },
+  {
+    title: '状态',
+    dataIndex: 'isOnline',
+    width: 80,
+    align: 'center' as const,
+    sorter: (a: CampaignRow, b: CampaignRow) => Number(b.isOnline) - Number(a.isOnline),
+    render: (online: boolean) => onlineTag(online),
+  },
+  {
+    title: '投放天数',
+    dataIndex: 'activeDays',
+    width: 88,
+    align: 'right' as const,
+    sorter: (a: CampaignRow, b: CampaignRow) => a.activeDays - b.activeDays,
+    render: (v: number) => `${v || 0}天`,
   },
   {
     title: '预算',
@@ -292,8 +323,16 @@ export default function AdminMerchantAnalysis({
             <div className="merchant-analysis-card-header">
               <div className="merchant-analysis-card-title">
                 #{m.rank} 商家ID: {m.merchantId}
+                <span className={`ma-status ma-status--header ${m.isOnline ? 'is-on' : 'is-off'}`}>
+                  {m.isOnline
+                    ? `在线 ${m.onlineCampaignCount}/${m.campaignCount}`
+                    : `已停 ${m.campaignCount} 条`}
+                </span>
               </div>
               <div className="merchant-analysis-card-metrics">
+                <span>
+                  最长投放<strong>{m.maxActiveDays}天</strong>
+                </span>
                 <span>
                   总预算<strong>{money(m.totalBudget)}</strong>
                 </span>
@@ -321,7 +360,7 @@ export default function AdminMerchantAnalysis({
                 columns={campaignColumns}
                 pagination={false}
                 size="small"
-                scroll={{ x: 1180 }}
+                scroll={{ x: 1340 }}
               />
             </div>
           </div>

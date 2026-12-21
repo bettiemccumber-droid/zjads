@@ -382,6 +382,8 @@ export class ReportsService {
     };
 
     const map = new Map<string, CampaignAgg>();
+    /** 区间内有广告费的日期（按逻辑系列去重）→ 投放天数 */
+    const spendDatesByKey = new Map<string, Set<string>>();
 
     for (const ad of adRows) {
       const parsed = parseCampaignName(ad.campaignName);
@@ -430,11 +432,16 @@ export class ReportsService {
           row.campaignStatus = ad.campaignStatus;
         }
       }
+      const dayCost = Number(ad.cost);
+      if (dayCost > 0) {
+        if (!spendDatesByKey.has(key)) spendDatesByKey.set(key, new Set());
+        spendDatesByKey.get(key)!.add(dateStr);
+      }
       const prevImpressions = row.impressions;
       const impressions = ad.impressions;
       row.impressions += impressions;
       row.clicks += ad.clicks;
-      row.cost += Number(ad.cost);
+      row.cost += dayCost;
       row.dailyBudget = Math.max(row.dailyBudget, Number(ad.campaignBudget));
       row.maxCpc = Math.max(row.maxCpc, Number(ad.maxCpc));
       row.searchBudgetLostIs = this.weightedPercent(
@@ -497,6 +504,7 @@ export class ReportsService {
           impressions: r.impressions,
           clicks,
           cost,
+          activeDays: spendDatesByKey.get(r.campaignGroupKey)?.size ?? 0,
           orderCount: affiliate.orderCount,
           commission,
           rejectedCommission,

@@ -11,11 +11,18 @@ export interface MerchantAnalysisExportItem {
   totalOrders: number;
   rejectionRate?: number;
   roi: number;
+  campaignCount?: number;
+  onlineCampaignCount?: number;
+  isOnline?: boolean;
+  maxActiveDays?: number;
   campaigns: Array<{
     username: string;
     campaignName: string;
     campaignId: string;
     affiliateAlias: string;
+    campaignStatus?: string;
+    isOnline?: boolean;
+    activeDays?: number;
     dailyBudget: number;
     impressions: number;
     clicks: number;
@@ -31,7 +38,7 @@ export interface MerchantAnalysisExportItem {
   }>;
 }
 
-const MERCHANT_SHEET_COLS = 14;
+const MERCHANT_SHEET_COLS = 16;
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -118,6 +125,8 @@ export async function exportMerchantAnalysisExcel(
     '商家ID',
     '用户',
     '广告系列',
+    '状态',
+    '投放天数',
     '预算',
     '展示',
     '点击',
@@ -166,6 +175,19 @@ export async function exportMerchantAnalysisExcel(
       sumRow.getCell(c).border = THIN_BORDER;
     }
 
+    const onlineLabel = m.isOnline
+      ? `在线 ${m.onlineCampaignCount ?? 0}/${m.campaignCount ?? m.campaigns.length}`
+      : '已停';
+    setCell(sumRow.getCell(4), onlineLabel, {
+      font: { bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: SUMMARY_FILL,
+    });
+    setCell(sumRow.getCell(5), m.maxActiveDays ?? 0, {
+      font: { bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: SUMMARY_FILL,
+      numFmt: NUM_FMT,
+    });
+
     const summaryMetrics: Array<{
       col: number;
       value: number;
@@ -173,17 +195,17 @@ export async function exportMerchantAnalysisExcel(
       roi?: boolean;
       danger?: boolean;
     }> = [
-      { col: 4, value: m.totalBudget, fmt: MONEY_FMT },
-      { col: 5, value: totalImpressions, fmt: NUM_FMT },
-      { col: 6, value: totalClicks, fmt: NUM_FMT },
-      { col: 7, value: m.totalCost, fmt: MONEY_FMT },
-      { col: 8, value: m.totalOrders, fmt: NUM_FMT },
-      { col: 9, value: m.totalCommission, fmt: MONEY_FMT },
-      { col: 10, value: cr, fmt: PCT_FMT },
-      { col: 11, value: epc, fmt: MONEY_FMT },
-      { col: 12, value: cpc, fmt: MONEY_FMT },
-      { col: 13, value: m.roi, fmt: ROI_FMT, roi: true },
-      { col: 14, value: rejectionRate, fmt: PCT_FMT, danger: rejectionRate >= 25 },
+      { col: 6, value: m.totalBudget, fmt: MONEY_FMT },
+      { col: 7, value: totalImpressions, fmt: NUM_FMT },
+      { col: 8, value: totalClicks, fmt: NUM_FMT },
+      { col: 9, value: m.totalCost, fmt: MONEY_FMT },
+      { col: 10, value: m.totalOrders, fmt: NUM_FMT },
+      { col: 11, value: m.totalCommission, fmt: MONEY_FMT },
+      { col: 12, value: cr, fmt: PCT_FMT },
+      { col: 13, value: epc, fmt: MONEY_FMT },
+      { col: 14, value: cpc, fmt: MONEY_FMT },
+      { col: 15, value: m.roi, fmt: ROI_FMT, roi: true },
+      { col: 16, value: rejectionRate, fmt: PCT_FMT, danger: rejectionRate >= 25 },
     ];
 
     for (const metric of summaryMetrics) {
@@ -213,17 +235,19 @@ export async function exportMerchantAnalysisExcel(
       setCell(detailRow.getCell(1), m.merchantId, { align: 'center' });
       setCell(detailRow.getCell(2), userLabel, { align: 'left' });
       setCell(detailRow.getCell(3), c.campaignName || c.campaignId, { align: 'left' });
-      setCell(detailRow.getCell(4), c.dailyBudget, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(5), c.impressions, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(6), c.clicks, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(7), c.cost, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(8), c.orderCount, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(9), c.commission, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(10), c.cr, { numFmt: PCT_FMT });
-      setCell(detailRow.getCell(11), c.epc, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(12), c.cpc, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(13), c.roi, { numFmt: ROI_FMT, font: roiFont(c.roi) });
-      setCell(detailRow.getCell(14), rowRejection, {
+      setCell(detailRow.getCell(4), c.isOnline ? '在线' : '已暂停', { align: 'center' });
+      setCell(detailRow.getCell(5), c.activeDays ?? 0, { numFmt: NUM_FMT });
+      setCell(detailRow.getCell(6), c.dailyBudget, { numFmt: MONEY_FMT });
+      setCell(detailRow.getCell(7), c.impressions, { numFmt: NUM_FMT });
+      setCell(detailRow.getCell(8), c.clicks, { numFmt: NUM_FMT });
+      setCell(detailRow.getCell(9), c.cost, { numFmt: MONEY_FMT });
+      setCell(detailRow.getCell(10), c.orderCount, { numFmt: NUM_FMT });
+      setCell(detailRow.getCell(11), c.commission, { numFmt: MONEY_FMT });
+      setCell(detailRow.getCell(12), c.cr, { numFmt: PCT_FMT });
+      setCell(detailRow.getCell(13), c.epc, { numFmt: MONEY_FMT });
+      setCell(detailRow.getCell(14), c.cpc, { numFmt: MONEY_FMT });
+      setCell(detailRow.getCell(15), c.roi, { numFmt: ROI_FMT, font: roiFont(c.roi) });
+      setCell(detailRow.getCell(16), rowRejection, {
         numFmt: PCT_FMT,
         font: rowRejection >= 25 ? { color: { argb: 'FFDC2626' }, bold: true } : undefined,
       });
@@ -236,6 +260,8 @@ export async function exportMerchantAnalysisExcel(
     { width: 14 },
     { width: 16 },
     { width: 42 },
+    { width: 10 },
+    { width: 10 },
     { width: 10 },
     { width: 10 },
     { width: 10 },

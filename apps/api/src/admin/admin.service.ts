@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SyncJobStatus, UserRole } from '@prisma/client';
 import { AdSourcesService } from '../ad-sources/ad-sources.service';
+import { isEnabledCampaignStatus } from '../common/campaign-status.util';
 import { AuthUser } from '../common/ownership.util';
 import { resolveOrderCommissionBuckets } from '../common/order-commission-buckets.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -637,6 +638,9 @@ export class AdminService {
       campaignId: string;
       campaignName: string;
       affiliateAlias: string;
+      campaignStatus: string;
+      isOnline: boolean;
+      activeDays: number;
       dailyBudget: number;
       impressions: number;
       clicks: number;
@@ -708,6 +712,9 @@ export class AdminService {
         const roi = cost > 0 ? (commission - cost) / cost : 0;
         const rejectionRate =
           commission > 0 ? Math.round((rejectedCommission / commission) * 1000) / 10 : 0;
+        const campaignStatus = String(c.campaignStatus ?? '');
+        const isOnline = isEnabledCampaignStatus(campaignStatus);
+        const activeDays = Number(c.activeDays ?? 0);
 
         group.campaigns.push({
           userId: emp.id,
@@ -715,6 +722,9 @@ export class AdminService {
           campaignId: c.campaignId,
           campaignName: c.campaignName,
           affiliateAlias: c.affiliateAlias,
+          campaignStatus,
+          isOnline,
+          activeDays,
           dailyBudget: Number(c.dailyBudget ?? 0),
           impressions: c.impressions ?? 0,
           clicks,
@@ -741,6 +751,8 @@ export class AdminService {
       const totalCommission = campaigns.reduce((s, c) => s + c.commission, 0);
       const totalRejectedCommission = campaigns.reduce((s, c) => s + c.rejectedCommission, 0);
       const totalOrders = campaigns.reduce((s, c) => s + c.orderCount, 0);
+      const campaignCount = campaigns.length;
+      const onlineCampaignCount = campaigns.filter((c) => c.isOnline).length;
       return {
         merchantId: m.merchantId,
         totalBudget,
@@ -748,6 +760,10 @@ export class AdminService {
         totalCommission,
         totalRejectedCommission,
         totalOrders,
+        campaignCount,
+        onlineCampaignCount,
+        isOnline: onlineCampaignCount > 0,
+        maxActiveDays: campaigns.reduce((s, c) => Math.max(s, c.activeDays), 0),
         rejectionRate:
           totalCommission > 0
             ? Math.round((totalRejectedCommission / totalCommission) * 1000) / 10
@@ -808,6 +824,9 @@ export class AdminService {
       campaignId: string;
       campaignName: string;
       affiliateAlias: string;
+      campaignStatus: string;
+      isOnline: boolean;
+      activeDays: number;
       dailyBudget: number;
       impressions: number;
       clicks: number;
@@ -842,6 +861,9 @@ export class AdminService {
       prev.commission += row.commission;
       prev.rejectedCommission += row.rejectedCommission;
       prev.affiliateClicks += row.affiliateClicks;
+      prev.activeDays = Math.max(prev.activeDays, row.activeDays);
+      prev.isOnline = prev.isOnline || row.isOnline;
+      if (row.isOnline) prev.campaignStatus = row.campaignStatus;
       if (row.cost > prev.cost) prev.campaignId = row.campaignId;
 
       const { clicks, cost, commission, rejectedCommission, orderCount } = prev;

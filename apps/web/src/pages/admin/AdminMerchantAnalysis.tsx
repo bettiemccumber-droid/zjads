@@ -510,7 +510,10 @@ export default function AdminMerchantAnalysis({
         return;
       }
       await exportMerchantAnalysisExcel(res.data.items, startDate, endDate);
-      message.success(`已导出 ${res.data.items.length} 个商家`);
+      const campaignCount = res.data.items.reduce((s, m) => s + m.campaigns.length, 0);
+      message.success(
+        `已导出：商家汇总 ${res.data.items.length} 行 · 系列明细 ${campaignCount} 行`,
+      );
     } catch {
       message.error('导出失败，请稍后重试');
     } finally {

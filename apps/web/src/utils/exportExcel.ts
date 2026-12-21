@@ -38,8 +38,6 @@ export interface MerchantAnalysisExportItem {
   }>;
 }
 
-const MERCHANT_SHEET_COLS = 16;
-
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
   left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -52,11 +50,16 @@ const PCT_FMT = '0.00"%"';
 const NUM_FMT = '#,##0';
 const ROI_FMT = '0.00';
 
-/** 汇总行深蓝底 */
-const SUMMARY_FILL: ExcelJS.Fill = {
+const HEADER_FILL: ExcelJS.Fill = {
   type: 'pattern',
   pattern: 'solid',
-  fgColor: { argb: 'FF1E3A5F' },
+  fgColor: { argb: 'FFE2E8F0' },
+};
+
+const USER_BAND_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFF5F8FC' },
 };
 
 /** ROI 正数绿色 */
@@ -66,13 +69,25 @@ function roiFont(roi: number): Partial<ExcelJS.Font> {
   return { color: { argb: 'FFDC2626' } };
 }
 
+function rejectionFont(rate: number): Partial<ExcelJS.Font> | undefined {
+  if (rate >= 25) return { color: { argb: 'FFDC2626' }, bold: true };
+  if (rate >= 10) return { color: { argb: 'FFB91C1C' }, bold: true };
+  if (rate > 0) return { color: { argb: 'FFEA580C' } };
+  return { color: { argb: 'FF94A3B8' } };
+}
+
 /**
  * 写入单元格并应用边框
  */
 function setCell(
   cell: ExcelJS.Cell,
   value: ExcelJS.CellValue,
-  opts?: { font?: Partial<ExcelJS.Font>; fill?: ExcelJS.Fill; numFmt?: string; align?: 'left' | 'center' | 'right' },
+  opts?: {
+    font?: Partial<ExcelJS.Font>;
+    fill?: ExcelJS.Fill;
+    numFmt?: string;
+    align?: 'left' | 'center' | 'right';
+  },
 ) {
   cell.value = value;
   cell.border = THIN_BORDER;
@@ -80,6 +95,39 @@ function setCell(
   if (opts?.font) cell.font = opts.font;
   if (opts?.fill) cell.fill = opts.fill;
   if (opts?.numFmt) cell.numFmt = opts.numFmt;
+}
+
+function writeHeaderRow(ws: ExcelJS.Worksheet, rowIdx: number, headers: string[]) {
+  const row = ws.getRow(rowIdx);
+  row.height = 24;
+  headers.forEach((label, i) => {
+    setCell(row.getCell(i + 1), label, {
+      font: { bold: true, color: { argb: 'FF1E293B' } },
+      fill: HEADER_FILL,
+    });
+  });
+}
+
+function writeMetaRows(
+  ws: ExcelJS.Worksheet,
+  title: string,
+  startDate: string,
+  endDate: string,
+  colCount: number,
+) {
+  ws.mergeCells(1, 1, 1, colCount);
+  setCell(ws.getCell(1, 1), title, {
+    font: { bold: true, size: 14 },
+    align: 'left',
+  });
+  ws.getRow(1).height = 26;
+
+  ws.mergeCells(2, 1, 2, colCount);
+  setCell(ws.getCell(2, 1), `日期范围：${startDate} ~ ${endDate}（扁平表，可筛选/排序）`, {
+    align: 'left',
+    font: { color: { argb: 'FF64748B' }, size: 11 },
+  });
+  ws.getRow(2).height = 20;
 }
 
 /**
@@ -98,7 +146,9 @@ function downloadExcelBuffer(buffer: ArrayBuffer, filename: string) {
 }
 
 /**
- * 导出商家分析：单表层级结构（商家汇总行 + 系列明细行），样式对齐参考后台
+ * 导出商家分析：两张扁平表，避免合并单元格导致筛选/排序错乱。
+ * - 商家汇总：一行一个商家
+ * - 系列明细：一行一条广告系列（含用户、商家ID）
  */
 export async function exportMerchantAnalysisExcel(
   items: MerchantAnalysisExportItem[],
@@ -106,24 +156,88 @@ export async function exportMerchantAnalysisExcel(
   endDate: string,
 ): Promise<void> {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('平台商家分析', {
+
+  const summaryHeaders = [
+    '排名',
+    '商家ID',
+    '状态',
+    '在线系列',
+    '系列数',
+    '最长投放天',
+    '预算',
+    '展示',
+    '点击',
+    '广告费',
+    '订单',
+    '佣金',
+    '拒付率%',
+    'ROI',
+  ];
+  const summaryWs = wb.addWorksheet('商家汇总', {
     views: [{ state: 'frozen', ySplit: 3, activeCell: 'A4' }],
   });
+  writeMetaRows(summaryWs, '平台商家分析 · 商家汇总', startDate, endDate, summaryHeaders.length);
+  writeHeaderRow(summaryWs, 3, summaryHeaders);
 
-  ws.mergeCells(1, 1, 1, MERCHANT_SHEET_COLS);
-  setCell(ws.getCell(1, 1), '平台商家分析', {
-    font: { bold: true, size: 16 },
-    align: 'center',
-  });
-  ws.getRow(1).height = 32;
+  let summaryIdx = 4;
+  for (const m of items) {
+    const totalImpressions = m.campaigns.reduce((s, c) => s + c.impressions, 0);
+    const totalClicks = m.campaigns.reduce((s, c) => s + c.clicks, 0);
+    const rejectionRate =
+      m.rejectionRate ??
+      (m.totalCommission > 0
+        ? ((m.totalRejectedCommission ?? 0) / m.totalCommission) * 100
+        : 0);
+    const campaignCount = m.campaignCount ?? m.campaigns.length;
+    const onlineCount = m.onlineCampaignCount ?? m.campaigns.filter((c) => c.isOnline).length;
+    const row = summaryWs.getRow(summaryIdx);
+    row.height = 20;
 
-  ws.mergeCells(2, 1, 2, MERCHANT_SHEET_COLS);
-  setCell(ws.getCell(2, 1), `日期范围: ${startDate} 至 ${endDate}`, { align: 'center' });
-  ws.getRow(2).height = 22;
+    setCell(row.getCell(1), m.rank, { numFmt: NUM_FMT });
+    setCell(row.getCell(2), m.merchantId, { align: 'left' });
+    setCell(row.getCell(3), m.isOnline ? '有在线' : '已停');
+    setCell(row.getCell(4), onlineCount, { numFmt: NUM_FMT });
+    setCell(row.getCell(5), campaignCount, { numFmt: NUM_FMT });
+    setCell(row.getCell(6), m.maxActiveDays ?? 0, { numFmt: NUM_FMT });
+    setCell(row.getCell(7), m.totalBudget, { numFmt: MONEY_FMT });
+    setCell(row.getCell(8), totalImpressions, { numFmt: NUM_FMT });
+    setCell(row.getCell(9), totalClicks, { numFmt: NUM_FMT });
+    setCell(row.getCell(10), m.totalCost, { numFmt: MONEY_FMT });
+    setCell(row.getCell(11), m.totalOrders, { numFmt: NUM_FMT });
+    setCell(row.getCell(12), m.totalCommission, { numFmt: MONEY_FMT });
+    setCell(row.getCell(13), rejectionRate, {
+      numFmt: PCT_FMT,
+      font: rejectionFont(rejectionRate),
+    });
+    setCell(row.getCell(14), m.roi, { numFmt: ROI_FMT, font: roiFont(m.roi) });
+    summaryIdx++;
+  }
 
-  const headers = [
+  summaryWs.autoFilter = {
+    from: { row: 3, column: 1 },
+    to: { row: Math.max(3, summaryIdx - 1), column: summaryHeaders.length },
+  };
+  summaryWs.columns = [
+    { width: 8 },
+    { width: 14 },
+    { width: 10 },
+    { width: 10 },
+    { width: 10 },
+    { width: 12 },
+    { width: 11 },
+    { width: 10 },
+    { width: 10 },
+    { width: 11 },
+    { width: 8 },
+    { width: 11 },
+    { width: 10 },
+    { width: 8 },
+  ];
+
+  const detailHeaders = [
     '商家ID',
     '用户',
+    '渠道账号',
     '广告系列',
     '状态',
     '投放天数',
@@ -133,146 +247,87 @@ export async function exportMerchantAnalysisExcel(
     '广告费',
     '订单',
     '佣金',
-    'CR',
+    '拒付率%',
+    'CR%',
     'EPC',
     'CPC',
     'ROI',
-    '拒付率',
   ];
-  const headerRow = ws.getRow(3);
-  headerRow.height = 24;
-  headers.forEach((label, i) => {
-    setCell(headerRow.getCell(i + 1), label, {
-      font: { bold: true, color: { argb: 'FF1E293B' } },
-      fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } },
-    });
+  const detailWs = wb.addWorksheet('系列明细', {
+    views: [{ state: 'frozen', ySplit: 3, activeCell: 'A4' }],
   });
+  writeMetaRows(detailWs, '平台商家分析 · 系列明细', startDate, endDate, detailHeaders.length);
+  writeHeaderRow(detailWs, 3, detailHeaders);
 
-  let rowIdx = 4;
+  let detailIdx = 4;
+  let userBand = 0;
+  let lastUserKey = '';
 
   for (const m of items) {
-    const totalImpressions = m.campaigns.reduce((s, c) => s + c.impressions, 0);
-    const totalClicks = m.campaigns.reduce((s, c) => s + c.clicks, 0);
-    const cr = totalClicks > 0 ? (m.totalOrders / totalClicks) * 100 : 0;
-    const epc = totalClicks > 0 ? m.totalCommission / totalClicks : 0;
-    const cpc = totalClicks > 0 ? m.totalCost / totalClicks : 0;
-    const rejectionRate =
-      m.rejectionRate ??
-      (m.totalCommission > 0
-        ? ((m.totalRejectedCommission ?? 0) / m.totalCommission) * 100
-        : 0);
-
-    const sumRow = ws.getRow(rowIdx);
-    sumRow.height = 26;
-    ws.mergeCells(rowIdx, 1, rowIdx, 3);
-    setCell(sumRow.getCell(1), `商家ID: ${m.merchantId} 汇总`, {
-      font: { bold: true, color: { argb: 'FFFFFFFF' } },
-      fill: SUMMARY_FILL,
-      align: 'left',
-    });
-    for (let c = 2; c <= 3; c++) {
-      sumRow.getCell(c).fill = SUMMARY_FILL;
-      sumRow.getCell(c).border = THIN_BORDER;
-    }
-
-    const onlineLabel = m.isOnline
-      ? `在线 ${m.onlineCampaignCount ?? 0}/${m.campaignCount ?? m.campaigns.length}`
-      : '已停';
-    setCell(sumRow.getCell(4), onlineLabel, {
-      font: { bold: true, color: { argb: 'FFFFFFFF' } },
-      fill: SUMMARY_FILL,
-    });
-    setCell(sumRow.getCell(5), m.maxActiveDays ?? 0, {
-      font: { bold: true, color: { argb: 'FFFFFFFF' } },
-      fill: SUMMARY_FILL,
-      numFmt: NUM_FMT,
-    });
-
-    const summaryMetrics: Array<{
-      col: number;
-      value: number;
-      fmt: string;
-      roi?: boolean;
-      danger?: boolean;
-    }> = [
-      { col: 6, value: m.totalBudget, fmt: MONEY_FMT },
-      { col: 7, value: totalImpressions, fmt: NUM_FMT },
-      { col: 8, value: totalClicks, fmt: NUM_FMT },
-      { col: 9, value: m.totalCost, fmt: MONEY_FMT },
-      { col: 10, value: m.totalOrders, fmt: NUM_FMT },
-      { col: 11, value: m.totalCommission, fmt: MONEY_FMT },
-      { col: 12, value: cr, fmt: PCT_FMT },
-      { col: 13, value: epc, fmt: MONEY_FMT },
-      { col: 14, value: cpc, fmt: MONEY_FMT },
-      { col: 15, value: m.roi, fmt: ROI_FMT, roi: true },
-      { col: 16, value: rejectionRate, fmt: PCT_FMT, danger: rejectionRate >= 25 },
-    ];
-
-    for (const metric of summaryMetrics) {
-      const cell = sumRow.getCell(metric.col);
-      const font = metric.roi
-        ? { bold: true, ...roiFont(metric.value) }
-        : metric.danger
-          ? { bold: true, color: { argb: 'FFDC2626' } }
-          : { bold: true, color: { argb: 'FFFFFFFF' } };
-      setCell(cell, metric.value, {
-        font,
-        fill: SUMMARY_FILL,
-        numFmt: metric.fmt,
-      });
-    }
-
-    rowIdx++;
-
     for (const c of m.campaigns) {
-      const detailRow = ws.getRow(rowIdx);
-      detailRow.height = 22;
-      const userLabel = c.affiliateAlias ? `${c.username}, ${c.affiliateAlias}` : c.username;
-      const rowRejection =
+      const userKey = `${m.merchantId}|${c.username}`;
+      if (userKey !== lastUserKey) {
+        userBand += 1;
+        lastUserKey = userKey;
+      }
+      const bandFill = userBand % 2 === 0 ? USER_BAND_FILL : undefined;
+      const rejectionRate =
         c.rejectionRate ??
         (c.commission > 0 ? ((c.rejectedCommission ?? 0) / c.commission) * 100 : 0);
+      const row = detailWs.getRow(detailIdx);
+      row.height = 20;
 
-      setCell(detailRow.getCell(1), m.merchantId, { align: 'center' });
-      setCell(detailRow.getCell(2), userLabel, { align: 'left' });
-      setCell(detailRow.getCell(3), c.campaignName || c.campaignId, { align: 'left' });
-      setCell(detailRow.getCell(4), c.isOnline ? '在线' : '已暂停', { align: 'center' });
-      setCell(detailRow.getCell(5), c.activeDays ?? 0, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(6), c.dailyBudget, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(7), c.impressions, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(8), c.clicks, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(9), c.cost, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(10), c.orderCount, { numFmt: NUM_FMT });
-      setCell(detailRow.getCell(11), c.commission, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(12), c.cr, { numFmt: PCT_FMT });
-      setCell(detailRow.getCell(13), c.epc, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(14), c.cpc, { numFmt: MONEY_FMT });
-      setCell(detailRow.getCell(15), c.roi, { numFmt: ROI_FMT, font: roiFont(c.roi) });
-      setCell(detailRow.getCell(16), rowRejection, {
+      setCell(row.getCell(1), m.merchantId, { align: 'left', fill: bandFill });
+      setCell(row.getCell(2), c.username, { align: 'left', fill: bandFill });
+      setCell(row.getCell(3), c.affiliateAlias || '—', { align: 'left', fill: bandFill });
+      setCell(row.getCell(4), c.campaignName || c.campaignId, { align: 'left', fill: bandFill });
+      setCell(row.getCell(5), c.isOnline ? '在线' : '已暂停', { fill: bandFill });
+      setCell(row.getCell(6), c.activeDays ?? 0, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(7), c.dailyBudget, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(8), c.impressions, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(9), c.clicks, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(10), c.cost, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(11), c.orderCount, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(12), c.commission, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(13), rejectionRate, {
         numFmt: PCT_FMT,
-        font: rowRejection >= 25 ? { color: { argb: 'FFDC2626' }, bold: true } : undefined,
+        font: rejectionFont(rejectionRate),
+        fill: bandFill,
       });
-
-      rowIdx++;
+      setCell(row.getCell(14), c.cr, { numFmt: PCT_FMT, fill: bandFill });
+      setCell(row.getCell(15), c.epc, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(16), c.cpc, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(17), c.roi, {
+        numFmt: ROI_FMT,
+        font: roiFont(c.roi),
+        fill: bandFill,
+      });
+      detailIdx++;
     }
   }
 
-  ws.columns = [
-    { width: 14 },
-    { width: 16 },
+  detailWs.autoFilter = {
+    from: { row: 3, column: 1 },
+    to: { row: Math.max(3, detailIdx - 1), column: detailHeaders.length },
+  };
+  detailWs.columns = [
+    { width: 12 },
+    { width: 12 },
+    { width: 12 },
     { width: 42 },
     { width: 10 },
     { width: 10 },
     { width: 10 },
     { width: 10 },
-    { width: 10 },
+    { width: 8 },
     { width: 11 },
     { width: 8 },
     { width: 11 },
     { width: 10 },
-    { width: 10 },
-    { width: 10 },
     { width: 8 },
-    { width: 10 },
+    { width: 8 },
+    { width: 8 },
+    { width: 8 },
   ];
 
   const buffer = await wb.xlsx.writeBuffer();

@@ -123,11 +123,21 @@ function writeMetaRows(
   ws.getRow(1).height = 26;
 
   ws.mergeCells(2, 1, 2, colCount);
-  setCell(ws.getCell(2, 1), `日期范围：${startDate} ~ ${endDate}（扁平表，可筛选/排序）`, {
-    align: 'left',
-    font: { color: { argb: 'FF64748B' }, size: 11 },
-  });
+  setCell(
+    ws.getCell(2, 1),
+    `日期：${startDate} ~ ${endDate} ｜ 本文件含两个工作表：商家汇总、系列明细（无合并单元格，可直接筛选）`,
+    {
+      align: 'left',
+      font: { color: { argb: 'FF64748B' }, size: 11 },
+    },
+  );
   ws.getRow(2).height = 20;
+}
+
+function applyColumnWidths(ws: ExcelJS.Worksheet, widths: number[]) {
+  widths.forEach((width, i) => {
+    ws.getColumn(i + 1).width = width;
+  });
 }
 
 /**
@@ -217,22 +227,7 @@ export async function exportMerchantAnalysisExcel(
     from: { row: 3, column: 1 },
     to: { row: Math.max(3, summaryIdx - 1), column: summaryHeaders.length },
   };
-  summaryWs.columns = [
-    { width: 8 },
-    { width: 14 },
-    { width: 10 },
-    { width: 10 },
-    { width: 10 },
-    { width: 12 },
-    { width: 11 },
-    { width: 10 },
-    { width: 10 },
-    { width: 11 },
-    { width: 8 },
-    { width: 11 },
-    { width: 10 },
-    { width: 8 },
-  ];
+  applyColumnWidths(summaryWs, [8, 14, 10, 10, 10, 12, 12, 12, 10, 14, 10, 16, 10, 10]);
 
   const detailHeaders = [
     '商家ID',
@@ -310,28 +305,14 @@ export async function exportMerchantAnalysisExcel(
     from: { row: 3, column: 1 },
     to: { row: Math.max(3, detailIdx - 1), column: detailHeaders.length },
   };
-  detailWs.columns = [
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 42 },
-    { width: 10 },
-    { width: 10 },
-    { width: 10 },
-    { width: 10 },
-    { width: 8 },
-    { width: 11 },
-    { width: 8 },
-    { width: 11 },
-    { width: 10 },
-    { width: 8 },
-    { width: 8 },
-    { width: 8 },
-    { width: 8 },
-  ];
+  // 佣金/广告费等金额列加宽，避免 WPS/Excel 显示成 ########
+  applyColumnWidths(detailWs, [12, 12, 12, 44, 10, 10, 12, 12, 10, 14, 10, 16, 10, 8, 10, 10, 10]);
+
+  // 打开时默认落在「商家汇总」
+  wb.views = [{ activeTab: 0 }];
 
   const buffer = await wb.xlsx.writeBuffer();
-  downloadExcelBuffer(buffer, `平台商家分析_${startDate}_${endDate}.xlsx`);
+  downloadExcelBuffer(buffer, `平台商家分析_双表_${startDate}_${endDate}.xlsx`);
 }
 
 export interface PlatformOverviewExportData {

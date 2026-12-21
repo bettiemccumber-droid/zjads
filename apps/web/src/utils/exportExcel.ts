@@ -16,6 +16,7 @@ export interface MerchantAnalysisExportItem {
   isOnline?: boolean;
   maxActiveDays?: number;
   campaigns: Array<{
+    userId?: number;
     username: string;
     campaignName: string;
     campaignId: string;
@@ -36,6 +37,24 @@ export interface MerchantAnalysisExportItem {
     cpc: number;
     roi: number;
   }>;
+}
+
+/** 每日广告明细（某商家 + 某人 + 某系列 + 某天） */
+export interface MerchantAnalysisDailyExportRow {
+  merchantId: string;
+  username: string;
+  affiliateAlias: string;
+  campaignName: string;
+  campaignId: string;
+  date: string;
+  dailyBudget: number;
+  impressions: number;
+  clicks: number;
+  cost: number;
+  orderCount: number;
+  commission: number;
+  rejectedCommission?: number;
+  roi: number;
 }
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
@@ -60,6 +79,13 @@ const USER_BAND_FILL: ExcelJS.Fill = {
   type: 'pattern',
   pattern: 'solid',
   fgColor: { argb: 'FFF5F8FC' },
+};
+
+/** 同商家聚合里的商家汇总行 */
+const MERCHANT_GROUP_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFE8EEF5' },
 };
 
 /** ROI 正数绿色 */
@@ -125,7 +151,7 @@ function writeMetaRows(
   ws.mergeCells(2, 1, 2, colCount);
   setCell(
     ws.getCell(2, 1),
-    `日期：${startDate} ~ ${endDate} ｜ 本文件含两个工作表：商家汇总、系列明细（无合并单元格，可直接筛选）`,
+    `日期：${startDate} ~ ${endDate} ｜ 工作表：商家汇总 / 同商家聚合 / 每日广告（可筛选；每日广告按商家+用户+系列看逐日投放）`,
     {
       align: 'left',
       font: { color: { argb: 'FF64748B' }, size: 11 },
@@ -156,14 +182,16 @@ function downloadExcelBuffer(buffer: ArrayBuffer, filename: string) {
 }
 
 /**
- * 导出商家分析：两张扁平表，避免合并单元格导致筛选/排序错乱。
- * - 商家汇总：一行一个商家
- * - 系列明细：一行一条广告系列（含用户、商家ID）
+ * 导出商家分析（三张表）：
+ * 1. 商家汇总 — 一行一个商家
+ * 2. 同商家聚合 — 每个商家先汇总行，再挂系列行（无合并单元格，用「行类型」区分）
+ * 3. 每日广告 — 某商家+某人+某系列的逐日投放（可按商家ID/用户筛选）
  */
 export async function exportMerchantAnalysisExcel(
   items: MerchantAnalysisExportItem[],
   startDate: string,
   endDate: string,
+  dailyRows: MerchantAnalysisDailyExportRow[] = [],
 ): Promise<void> {
   const wb = new ExcelJS.Workbook();
 
@@ -229,7 +257,8 @@ export async function exportMerchantAnalysisExcel(
   };
   applyColumnWidths(summaryWs, [8, 14, 10, 10, 10, 12, 12, 12, 10, 14, 10, 16, 10, 10]);
 
-  const detailHeaders = [
+  const groupHeaders = [
+    '行类型',
     '商家ID',
     '用户',
     '渠道账号',
@@ -248,71 +277,218 @@ export async function exportMerchantAnalysisExcel(
     'CPC',
     'ROI',
   ];
-  const detailWs = wb.addWorksheet('系列明细', {
+  const groupWs = wb.addWorksheet('同商家聚合', {
     views: [{ state: 'frozen', ySplit: 3, activeCell: 'A4' }],
   });
-  writeMetaRows(detailWs, '平台商家分析 · 系列明细', startDate, endDate, detailHeaders.length);
-  writeHeaderRow(detailWs, 3, detailHeaders);
+  writeMetaRows(groupWs, '平台商家分析 · 同商家聚合', startDate, endDate, groupHeaders.length);
+  writeHeaderRow(groupWs, 3, groupHeaders);
 
-  let detailIdx = 4;
-  let userBand = 0;
-  let lastUserKey = '';
-
+  let groupIdx = 4;
   for (const m of items) {
+    const totalImpressions = m.campaigns.reduce((s, c) => s + c.impressions, 0);
+    const totalClicks = m.campaigns.reduce((s, c) => s + c.clicks, 0);
+    const rejectionRate =
+      m.rejectionRate ??
+      (m.totalCommission > 0
+        ? ((m.totalRejectedCommission ?? 0) / m.totalCommission) * 100
+        : 0);
+    const cr = totalClicks > 0 ? (m.totalOrders / totalClicks) * 100 : 0;
+    const epc = totalClicks > 0 ? m.totalCommission / totalClicks : 0;
+    const cpc = totalClicks > 0 ? m.totalCost / totalClicks : 0;
+    const fill = MERCHANT_GROUP_FILL;
+    const sumRow = groupWs.getRow(groupIdx);
+    sumRow.height = 22;
+
+    setCell(sumRow.getCell(1), '商家汇总', {
+      font: { bold: true },
+      fill,
+      align: 'center',
+    });
+    setCell(sumRow.getCell(2), m.merchantId, {
+      font: { bold: true },
+      fill,
+      align: 'left',
+    });
+    setCell(sumRow.getCell(3), '—', { fill });
+    setCell(sumRow.getCell(4), '—', { fill });
+    setCell(sumRow.getCell(5), `共 ${m.campaigns.length} 条系列`, {
+      font: { bold: true },
+      fill,
+      align: 'left',
+    });
+    setCell(sumRow.getCell(6), m.isOnline ? '有在线' : '已停', {
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(7), m.maxActiveDays ?? 0, {
+      numFmt: NUM_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(8), m.totalBudget, {
+      numFmt: MONEY_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(9), totalImpressions, {
+      numFmt: NUM_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(10), totalClicks, {
+      numFmt: NUM_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(11), m.totalCost, {
+      numFmt: MONEY_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(12), m.totalOrders, {
+      numFmt: NUM_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(13), m.totalCommission, {
+      numFmt: MONEY_FMT,
+      font: { bold: true },
+      fill,
+    });
+    setCell(sumRow.getCell(14), rejectionRate, {
+      numFmt: PCT_FMT,
+      font: { bold: true, ...rejectionFont(rejectionRate) },
+      fill,
+    });
+    setCell(sumRow.getCell(15), cr, { numFmt: PCT_FMT, font: { bold: true }, fill });
+    setCell(sumRow.getCell(16), epc, { numFmt: MONEY_FMT, font: { bold: true }, fill });
+    setCell(sumRow.getCell(17), cpc, { numFmt: MONEY_FMT, font: { bold: true }, fill });
+    setCell(sumRow.getCell(18), m.roi, {
+      numFmt: ROI_FMT,
+      font: { bold: true, ...roiFont(m.roi) },
+      fill,
+    });
+    groupIdx++;
+
+    let userBand = 0;
+    let lastUser = '';
     for (const c of m.campaigns) {
-      const userKey = `${m.merchantId}|${c.username}`;
-      if (userKey !== lastUserKey) {
+      if (c.username !== lastUser) {
         userBand += 1;
-        lastUserKey = userKey;
+        lastUser = c.username;
       }
       const bandFill = userBand % 2 === 0 ? USER_BAND_FILL : undefined;
-      const rejectionRate =
+      const rowRejection =
         c.rejectionRate ??
         (c.commission > 0 ? ((c.rejectedCommission ?? 0) / c.commission) * 100 : 0);
-      const row = detailWs.getRow(detailIdx);
+      const row = groupWs.getRow(groupIdx);
       row.height = 20;
 
-      setCell(row.getCell(1), m.merchantId, { align: 'left', fill: bandFill });
-      setCell(row.getCell(2), c.username, { align: 'left', fill: bandFill });
-      setCell(row.getCell(3), c.affiliateAlias || '—', { align: 'left', fill: bandFill });
-      setCell(row.getCell(4), c.campaignName || c.campaignId, { align: 'left', fill: bandFill });
-      setCell(row.getCell(5), c.isOnline ? '在线' : '已暂停', { fill: bandFill });
-      setCell(row.getCell(6), c.activeDays ?? 0, { numFmt: NUM_FMT, fill: bandFill });
-      setCell(row.getCell(7), c.dailyBudget, { numFmt: MONEY_FMT, fill: bandFill });
-      setCell(row.getCell(8), c.impressions, { numFmt: NUM_FMT, fill: bandFill });
-      setCell(row.getCell(9), c.clicks, { numFmt: NUM_FMT, fill: bandFill });
-      setCell(row.getCell(10), c.cost, { numFmt: MONEY_FMT, fill: bandFill });
-      setCell(row.getCell(11), c.orderCount, { numFmt: NUM_FMT, fill: bandFill });
-      setCell(row.getCell(12), c.commission, { numFmt: MONEY_FMT, fill: bandFill });
-      setCell(row.getCell(13), rejectionRate, {
+      setCell(row.getCell(1), '广告系列', { fill: bandFill });
+      setCell(row.getCell(2), m.merchantId, { align: 'left', fill: bandFill });
+      setCell(row.getCell(3), c.username, { align: 'left', fill: bandFill });
+      setCell(row.getCell(4), c.affiliateAlias || '—', { align: 'left', fill: bandFill });
+      setCell(row.getCell(5), c.campaignName || c.campaignId, { align: 'left', fill: bandFill });
+      setCell(row.getCell(6), c.isOnline ? '在线' : '已暂停', { fill: bandFill });
+      setCell(row.getCell(7), c.activeDays ?? 0, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(8), c.dailyBudget, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(9), c.impressions, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(10), c.clicks, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(11), c.cost, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(12), c.orderCount, { numFmt: NUM_FMT, fill: bandFill });
+      setCell(row.getCell(13), c.commission, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(14), rowRejection, {
         numFmt: PCT_FMT,
-        font: rejectionFont(rejectionRate),
+        font: rejectionFont(rowRejection),
         fill: bandFill,
       });
-      setCell(row.getCell(14), c.cr, { numFmt: PCT_FMT, fill: bandFill });
-      setCell(row.getCell(15), c.epc, { numFmt: MONEY_FMT, fill: bandFill });
-      setCell(row.getCell(16), c.cpc, { numFmt: MONEY_FMT, fill: bandFill });
-      setCell(row.getCell(17), c.roi, {
+      setCell(row.getCell(15), c.cr, { numFmt: PCT_FMT, fill: bandFill });
+      setCell(row.getCell(16), c.epc, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(17), c.cpc, { numFmt: MONEY_FMT, fill: bandFill });
+      setCell(row.getCell(18), c.roi, {
         numFmt: ROI_FMT,
         font: roiFont(c.roi),
         fill: bandFill,
       });
-      detailIdx++;
+      groupIdx++;
     }
   }
 
-  detailWs.autoFilter = {
+  groupWs.autoFilter = {
     from: { row: 3, column: 1 },
-    to: { row: Math.max(3, detailIdx - 1), column: detailHeaders.length },
+    to: { row: Math.max(3, groupIdx - 1), column: groupHeaders.length },
   };
-  // 佣金/广告费等金额列加宽，避免 WPS/Excel 显示成 ########
-  applyColumnWidths(detailWs, [12, 12, 12, 44, 10, 10, 12, 12, 10, 14, 10, 16, 10, 8, 10, 10, 10]);
+  applyColumnWidths(groupWs, [
+    10, 12, 12, 12, 44, 10, 10, 12, 12, 10, 14, 10, 16, 10, 8, 10, 10, 10,
+  ]);
 
-  // 打开时默认落在「商家汇总」
-  wb.views = [{ activeTab: 0 }];
+  const dailyHeaders = [
+    '商家ID',
+    '用户',
+    '渠道账号',
+    '广告系列',
+    '日期',
+    '预算',
+    '展示',
+    '点击',
+    '广告费',
+    '订单',
+    '佣金',
+    '拒付佣金',
+    '拒付率%',
+    'ROI',
+  ];
+  const dailyWs = wb.addWorksheet('每日广告', {
+    views: [{ state: 'frozen', ySplit: 3, activeCell: 'A4' }],
+  });
+  writeMetaRows(dailyWs, '平台商家分析 · 每日广告明细', startDate, endDate, dailyHeaders.length);
+  writeHeaderRow(dailyWs, 3, dailyHeaders);
+
+  const sortedDaily = [...dailyRows].sort(
+    (a, b) =>
+      a.merchantId.localeCompare(b.merchantId) ||
+      a.username.localeCompare(b.username, 'zh-CN') ||
+      a.campaignName.localeCompare(b.campaignName) ||
+      b.date.localeCompare(a.date),
+  );
+
+  let dailyIdx = 4;
+  for (const d of sortedDaily) {
+    const rejected = Number(d.rejectedCommission ?? 0);
+    const rejectionRate = d.commission > 0 ? (rejected / d.commission) * 100 : 0;
+    const row = dailyWs.getRow(dailyIdx);
+    row.height = 20;
+    setCell(row.getCell(1), d.merchantId, { align: 'left' });
+    setCell(row.getCell(2), d.username, { align: 'left' });
+    setCell(row.getCell(3), d.affiliateAlias || '—', { align: 'left' });
+    setCell(row.getCell(4), d.campaignName || d.campaignId, { align: 'left' });
+    setCell(row.getCell(5), d.date, { align: 'center' });
+    setCell(row.getCell(6), d.dailyBudget, { numFmt: MONEY_FMT });
+    setCell(row.getCell(7), d.impressions, { numFmt: NUM_FMT });
+    setCell(row.getCell(8), d.clicks, { numFmt: NUM_FMT });
+    setCell(row.getCell(9), d.cost, { numFmt: MONEY_FMT });
+    setCell(row.getCell(10), d.orderCount, { numFmt: NUM_FMT });
+    setCell(row.getCell(11), d.commission, { numFmt: MONEY_FMT });
+    setCell(row.getCell(12), rejected, {
+      numFmt: MONEY_FMT,
+      font: rejected > 0 ? { color: { argb: 'FFDC2626' } } : undefined,
+    });
+    setCell(row.getCell(13), rejectionRate, {
+      numFmt: PCT_FMT,
+      font: rejectionFont(rejectionRate),
+    });
+    setCell(row.getCell(14), d.roi, { numFmt: ROI_FMT, font: roiFont(d.roi) });
+    dailyIdx++;
+  }
+
+  dailyWs.autoFilter = {
+    from: { row: 3, column: 1 },
+    to: { row: Math.max(3, dailyIdx - 1), column: dailyHeaders.length },
+  };
+  applyColumnWidths(dailyWs, [12, 12, 12, 44, 12, 12, 12, 10, 14, 10, 16, 12, 10, 10]);
 
   const buffer = await wb.xlsx.writeBuffer();
-  downloadExcelBuffer(buffer, `平台商家分析_双表_${startDate}_${endDate}.xlsx`);
+  downloadExcelBuffer(buffer, `平台商家分析_三表_${startDate}_${endDate}.xlsx`);
 }
 
 export interface PlatformOverviewExportData {

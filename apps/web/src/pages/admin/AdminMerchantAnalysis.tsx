@@ -3,7 +3,10 @@ import { Button, Empty, Input, message, Pagination, Select, Spin, Table } from '
 import type { ColumnsType } from 'antd/es/table';
 import { FileExcelOutlined } from '@ant-design/icons';
 import { api, type ApiResult } from '../../api/client';
-import { exportMerchantAnalysisExcel } from '../../utils/exportExcel';
+import {
+  exportMerchantAnalysisExcel,
+  type MerchantAnalysisDailyExportRow,
+} from '../../utils/exportExcel';
 import './AdminMerchantAnalysis.css';
 
 interface CampaignRow {
@@ -493,7 +496,7 @@ export default function AdminMerchantAnalysis({
     setPage(1);
   };
 
-  /** 导出当前筛选条件下全部商家数据 */
+  /** 导出：商家汇总 + 同商家聚合 + 每日广告明细 */
   const handleExport = async () => {
     setExporting(true);
     try {
@@ -504,10 +507,68 @@ export default function AdminMerchantAnalysis({
         message.warning('暂无数据可导出');
         return;
       }
-      await exportMerchantAnalysisExcel(res.data.items, startDate, endDate);
-      const campaignCount = res.data.items.reduce((s, m) => s + m.campaigns.length, 0);
+
+      const items = res.data.items;
+      const userIds = [
+        ...new Set(
+          items.flatMap((m) => m.campaigns.map((c) => c.userId).filter((id) => Number.isFinite(id))),
+        ),
+      ] as number[];
+
+      const dailyByUserId = new Map<number, CampaignDailyRow[]>();
+      await Promise.all(
+        userIds.map(async (userId) => {
+          try {
+            const { data: dailyRes } = await api.get<ApiResult<{ rows: CampaignDailyRow[] }>>(
+              '/reports/campaign-daily',
+              { params: { userId, startDate, endDate, statusMode: 'all' } },
+            );
+            if (dailyRes.success) {
+              dailyByUserId.set(userId, dailyRes.data.rows ?? []);
+            }
+          } catch {
+            // 单个员工失败不阻断整份导出
+          }
+        }),
+      );
+
+      const dailyExportRows: MerchantAnalysisDailyExportRow[] = [];
+      for (const m of items) {
+        for (const c of m.campaigns) {
+          const rows = dailyByUserId.get(c.userId) ?? [];
+          const matched = rows.filter(
+            (d) =>
+              d.campaignName.trim().toLowerCase() === c.campaignName.trim().toLowerCase() &&
+              (d.affiliateAlias || '').toLowerCase() === (c.affiliateAlias || '').toLowerCase() &&
+              (!(d.merchantId || '').trim() ||
+                (d.merchantId || '').trim() === m.merchantId ||
+                (d.merchantId || '').trim() === '—'),
+          );
+          for (const d of matched) {
+            dailyExportRows.push({
+              merchantId: m.merchantId,
+              username: c.username,
+              affiliateAlias: c.affiliateAlias,
+              campaignName: c.campaignName || c.campaignId,
+              campaignId: c.campaignId,
+              date: d.date,
+              dailyBudget: d.dailyBudget,
+              impressions: d.impressions,
+              clicks: d.clicks,
+              cost: d.cost,
+              orderCount: d.orderCount,
+              commission: d.commission,
+              rejectedCommission: d.rejectedCommission,
+              roi: d.roi,
+            });
+          }
+        }
+      }
+
+      await exportMerchantAnalysisExcel(items, startDate, endDate, dailyExportRows);
+      const campaignCount = items.reduce((s, m) => s + m.campaigns.length, 0);
       message.success(
-        `已导出：商家汇总 ${res.data.items.length} 行 · 系列明细 ${campaignCount} 行`,
+        `已导出三表：商家 ${items.length} · 系列 ${campaignCount} · 每日 ${dailyExportRows.length} 行`,
       );
     } catch {
       message.error('导出失败，请稍后重试');
@@ -565,7 +626,7 @@ export default function AdminMerchantAnalysis({
           loading={exporting}
           onClick={() => void handleExport()}
         >
-          导出Excel
+          导出三表Excel
         </Button>
       </div>
 

@@ -81,11 +81,23 @@ const USER_BAND_FILL: ExcelJS.Fill = {
   fgColor: { argb: 'FFF5F8FC' },
 };
 
-/** 同商家聚合里的商家汇总行 */
+/** 同商家聚合 · 商家汇总行（深色条，一眼分开商家） */
 const MERCHANT_GROUP_FILL: ExcelJS.Fill = {
   type: 'pattern',
   pattern: 'solid',
-  fgColor: { argb: 'FFE8EEF5' },
+  fgColor: { argb: 'FF334155' },
+};
+
+const MERCHANT_GROUP_FONT: Partial<ExcelJS.Font> = {
+  bold: true,
+  color: { argb: 'FFFFFFFF' },
+};
+
+/** 每日广告 · 换人/换商家时的浅底 */
+const DAILY_GROUP_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFF1F5F9' },
 };
 
 /** ROI 正数绿色 */
@@ -151,7 +163,7 @@ function writeMetaRows(
   ws.mergeCells(2, 1, 2, colCount);
   setCell(
     ws.getCell(2, 1),
-    `日期：${startDate} ~ ${endDate} ｜ 工作表：商家汇总 / 同商家聚合 / 每日广告（可筛选；每日广告按商家+用户+系列看逐日投放）`,
+    `日期：${startDate} ~ ${endDate} ｜ 用法：同商家聚合里深色行=商家合计；每日广告用「分组」或商家ID/用户筛选某人某店`,
     {
       align: 'left',
       font: { color: { argb: 'FF64748B' }, size: 11 },
@@ -296,76 +308,88 @@ export async function exportMerchantAnalysisExcel(
     const epc = totalClicks > 0 ? m.totalCommission / totalClicks : 0;
     const cpc = totalClicks > 0 ? m.totalCost / totalClicks : 0;
     const fill = MERCHANT_GROUP_FILL;
+    const sumFont = MERCHANT_GROUP_FONT;
     const sumRow = groupWs.getRow(groupIdx);
-    sumRow.height = 22;
+    sumRow.height = 24;
 
-    setCell(sumRow.getCell(1), '商家汇总', {
-      font: { bold: true },
+    setCell(sumRow.getCell(1), '【商家】', {
+      font: sumFont,
       fill,
       align: 'center',
     });
     setCell(sumRow.getCell(2), m.merchantId, {
-      font: { bold: true },
+      font: sumFont,
       fill,
       align: 'left',
     });
-    setCell(sumRow.getCell(3), '—', { fill });
-    setCell(sumRow.getCell(4), '—', { fill });
-    setCell(sumRow.getCell(5), `共 ${m.campaigns.length} 条系列`, {
-      font: { bold: true },
+    setCell(sumRow.getCell(3), '', { fill });
+    setCell(sumRow.getCell(4), '', { fill });
+    setCell(sumRow.getCell(5), `合计 · ${m.campaigns.length} 条系列`, {
+      font: sumFont,
       fill,
       align: 'left',
     });
     setCell(sumRow.getCell(6), m.isOnline ? '有在线' : '已停', {
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(7), m.maxActiveDays ?? 0, {
       numFmt: NUM_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(8), m.totalBudget, {
       numFmt: MONEY_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(9), totalImpressions, {
       numFmt: NUM_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(10), totalClicks, {
       numFmt: NUM_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(11), m.totalCost, {
       numFmt: MONEY_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(12), m.totalOrders, {
       numFmt: NUM_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(13), m.totalCommission, {
       numFmt: MONEY_FMT,
-      font: { bold: true },
+      font: sumFont,
       fill,
     });
     setCell(sumRow.getCell(14), rejectionRate, {
       numFmt: PCT_FMT,
-      font: { bold: true, ...rejectionFont(rejectionRate) },
+      font: {
+        bold: true,
+        color: rejectionRate >= 10 ? { argb: 'FFFECACA' } : { argb: 'FFFFFFFF' },
+      },
       fill,
     });
-    setCell(sumRow.getCell(15), cr, { numFmt: PCT_FMT, font: { bold: true }, fill });
-    setCell(sumRow.getCell(16), epc, { numFmt: MONEY_FMT, font: { bold: true }, fill });
-    setCell(sumRow.getCell(17), cpc, { numFmt: MONEY_FMT, font: { bold: true }, fill });
+    setCell(sumRow.getCell(15), cr, { numFmt: PCT_FMT, font: sumFont, fill });
+    setCell(sumRow.getCell(16), epc, { numFmt: MONEY_FMT, font: sumFont, fill });
+    setCell(sumRow.getCell(17), cpc, { numFmt: MONEY_FMT, font: sumFont, fill });
     setCell(sumRow.getCell(18), m.roi, {
       numFmt: ROI_FMT,
-      font: { bold: true, ...roiFont(m.roi) },
+      font: {
+        bold: true,
+        color:
+          m.roi >= 1
+            ? { argb: 'FF86EFAC' }
+            : m.roi >= 0
+              ? { argb: 'FFFDE68A' }
+              : { argb: 'FFFECACA' },
+      },
       fill,
     });
     groupIdx++;
@@ -384,11 +408,18 @@ export async function exportMerchantAnalysisExcel(
       const row = groupWs.getRow(groupIdx);
       row.height = 20;
 
-      setCell(row.getCell(1), '广告系列', { fill: bandFill });
+      setCell(row.getCell(1), '系列', { fill: bandFill });
       setCell(row.getCell(2), m.merchantId, { align: 'left', fill: bandFill });
-      setCell(row.getCell(3), c.username, { align: 'left', fill: bandFill });
-      setCell(row.getCell(4), c.affiliateAlias || '—', { align: 'left', fill: bandFill });
-      setCell(row.getCell(5), c.campaignName || c.campaignId, { align: 'left', fill: bandFill });
+      setCell(row.getCell(3), c.username, {
+        align: 'left',
+        fill: bandFill,
+        font: { bold: true },
+      });
+      setCell(row.getCell(4), c.affiliateAlias || '', { align: 'left', fill: bandFill });
+      setCell(row.getCell(5), `  · ${c.campaignName || c.campaignId}`, {
+        align: 'left',
+        fill: bandFill,
+      });
       setCell(row.getCell(6), c.isOnline ? '在线' : '已暂停', { fill: bandFill });
       setCell(row.getCell(7), c.activeDays ?? 0, { numFmt: NUM_FMT, fill: bandFill });
       setCell(row.getCell(8), c.dailyBudget, { numFmt: MONEY_FMT, fill: bandFill });
@@ -423,6 +454,7 @@ export async function exportMerchantAnalysisExcel(
   ]);
 
   const dailyHeaders = [
+    '分组',
     '商家ID',
     '用户',
     '渠道账号',
@@ -449,35 +481,55 @@ export async function exportMerchantAnalysisExcel(
       a.merchantId.localeCompare(b.merchantId) ||
       a.username.localeCompare(b.username, 'zh-CN') ||
       a.campaignName.localeCompare(b.campaignName) ||
-      b.date.localeCompare(a.date),
+      a.date.localeCompare(b.date),
   );
 
   let dailyIdx = 4;
+  let groupBand = 0;
+  let lastGroupKey = '';
   for (const d of sortedDaily) {
+    const groupKey = `${d.merchantId}|${d.username}`;
+    const groupLabel = `商家${d.merchantId} · ${d.username}`;
+    if (groupKey !== lastGroupKey) {
+      groupBand += 1;
+      lastGroupKey = groupKey;
+    }
+    const bandFill = groupBand % 2 === 0 ? DAILY_GROUP_FILL : undefined;
     const rejected = Number(d.rejectedCommission ?? 0);
     const rejectionRate = d.commission > 0 ? (rejected / d.commission) * 100 : 0;
     const row = dailyWs.getRow(dailyIdx);
     row.height = 20;
-    setCell(row.getCell(1), d.merchantId, { align: 'left' });
-    setCell(row.getCell(2), d.username, { align: 'left' });
-    setCell(row.getCell(3), d.affiliateAlias || '—', { align: 'left' });
-    setCell(row.getCell(4), d.campaignName || d.campaignId, { align: 'left' });
-    setCell(row.getCell(5), d.date, { align: 'center' });
-    setCell(row.getCell(6), d.dailyBudget, { numFmt: MONEY_FMT });
-    setCell(row.getCell(7), d.impressions, { numFmt: NUM_FMT });
-    setCell(row.getCell(8), d.clicks, { numFmt: NUM_FMT });
-    setCell(row.getCell(9), d.cost, { numFmt: MONEY_FMT });
-    setCell(row.getCell(10), d.orderCount, { numFmt: NUM_FMT });
-    setCell(row.getCell(11), d.commission, { numFmt: MONEY_FMT });
-    setCell(row.getCell(12), rejected, {
+    setCell(row.getCell(1), groupLabel, {
+      align: 'left',
+      fill: bandFill,
+      font: { bold: true, color: { argb: 'FF334155' } },
+    });
+    setCell(row.getCell(2), d.merchantId, { align: 'left', fill: bandFill });
+    setCell(row.getCell(3), d.username, { align: 'left', fill: bandFill });
+    setCell(row.getCell(4), d.affiliateAlias || '', { align: 'left', fill: bandFill });
+    setCell(row.getCell(5), d.campaignName || d.campaignId, { align: 'left', fill: bandFill });
+    setCell(row.getCell(6), d.date, { align: 'center', fill: bandFill });
+    setCell(row.getCell(7), d.dailyBudget, { numFmt: MONEY_FMT, fill: bandFill });
+    setCell(row.getCell(8), d.impressions, { numFmt: NUM_FMT, fill: bandFill });
+    setCell(row.getCell(9), d.clicks, { numFmt: NUM_FMT, fill: bandFill });
+    setCell(row.getCell(10), d.cost, { numFmt: MONEY_FMT, fill: bandFill });
+    setCell(row.getCell(11), d.orderCount, { numFmt: NUM_FMT, fill: bandFill });
+    setCell(row.getCell(12), d.commission, { numFmt: MONEY_FMT, fill: bandFill });
+    setCell(row.getCell(13), rejected, {
       numFmt: MONEY_FMT,
       font: rejected > 0 ? { color: { argb: 'FFDC2626' } } : undefined,
+      fill: bandFill,
     });
-    setCell(row.getCell(13), rejectionRate, {
+    setCell(row.getCell(14), rejectionRate, {
       numFmt: PCT_FMT,
       font: rejectionFont(rejectionRate),
+      fill: bandFill,
     });
-    setCell(row.getCell(14), d.roi, { numFmt: ROI_FMT, font: roiFont(d.roi) });
+    setCell(row.getCell(15), d.roi, {
+      numFmt: ROI_FMT,
+      font: roiFont(d.roi),
+      fill: bandFill,
+    });
     dailyIdx++;
   }
 
@@ -485,7 +537,7 @@ export async function exportMerchantAnalysisExcel(
     from: { row: 3, column: 1 },
     to: { row: Math.max(3, dailyIdx - 1), column: dailyHeaders.length },
   };
-  applyColumnWidths(dailyWs, [12, 12, 12, 44, 12, 12, 12, 10, 14, 10, 16, 12, 10, 10]);
+  applyColumnWidths(dailyWs, [22, 12, 12, 10, 42, 12, 12, 12, 10, 14, 10, 16, 12, 10, 10]);
 
   const buffer = await wb.xlsx.writeBuffer();
   downloadExcelBuffer(buffer, `平台商家分析_三表_${startDate}_${endDate}.xlsx`);

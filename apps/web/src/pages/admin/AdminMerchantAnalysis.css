@@ -7,10 +7,12 @@
 }
 
 .merchant-analysis-card {
-  margin-bottom: 16px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
+  margin-bottom: 14px;
+  border: 1px solid #e8ecf1;
+  border-radius: 10px;
   overflow: hidden;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .merchant-analysis-card-header {
@@ -18,62 +20,108 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 12px 20px;
   padding: 12px 16px;
-  background: linear-gradient(90deg, #1e3a5f 0%, #2563eb 100%);
-  color: #fff;
+  background: #f4f6f9;
+  border-bottom: 1px solid #e8ecf1;
+  color: #0f172a;
 }
 
 .merchant-analysis-card-title {
-  font-weight: 600;
-  font-size: 15px;
   display: flex;
   align-items: center;
   gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
 }
 
-.ma-status {
+.ma-rank {
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.ma-mid {
+  letter-spacing: 0.01em;
+}
+
+.ma-live {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 11px;
+  gap: 6px;
+  margin-left: 2px;
+  padding: 0;
   font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+  font-weight: 500;
+  color: #64748b;
 }
 
-.ma-status.is-on {
-  color: #389e0d;
-  background: #f6ffed;
-  border: 1px solid #b7eb8f;
+.ma-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
 }
 
-.ma-status.is-off {
-  color: #d46b08;
-  background: #fff7e6;
-  border: 1px solid #ffd591;
+.ma-live.is-on {
+  color: #15803d;
 }
 
-.ma-status--header {
-  height: 20px;
-  font-size: 11px;
+.ma-live.is-on i {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+.ma-live.is-off {
+  color: #a16207;
+}
+
+.ma-live.is-off i {
+  background: #f59e0b;
 }
 
 .merchant-analysis-card-metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: 6px 18px;
   font-size: 13px;
 }
 
-.merchant-analysis-card-metrics span {
+.merchant-analysis-card-metrics > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   white-space: nowrap;
 }
 
+.merchant-analysis-card-metrics em {
+  font-style: normal;
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
 .merchant-analysis-card-metrics strong {
-  margin-left: 4px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+
+.ma-metric-rejection strong {
+  font-weight: 700;
+}
+
+.ma-metric-rejection--ok strong {
+  color: #64748b;
+}
+
+.ma-metric-rejection--mild strong {
+  color: #c2410c;
+}
+
+.ma-metric-rejection--warn strong,
+.ma-metric-rejection--danger strong {
+  color: #dc2626;
 }
 
 .merchant-analysis-card-body {
@@ -81,83 +129,100 @@
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th {
-  background: #f8fafc;
+  background: #fafbfc !important;
   font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  border-bottom: 1px solid #eef1f5 !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td {
   font-size: 12px;
+  border-bottom: 1px solid #f1f4f8 !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.merchant-analysis-card-body .ant-table-tbody > tr:last-child > td {
+  border-bottom: none !important;
+}
+
+.merchant-analysis-card-body .ant-table-tbody > tr:hover > td {
+  background: #f8fafc !important;
 }
 
 .merchant-analysis-card-body .ant-table-thead > tr > th.ma-col-rejection {
   color: #b91c1c;
-  background: #fef2f2;
-  font-weight: 700;
+  background: #fff5f5 !important;
 }
 
 .merchant-analysis-card-body .ant-table-tbody > tr > td.ma-col-rejection {
-  background: #fff7f7;
+  background: transparent;
 }
 
-.ma-rejection {
+/* 状态：文字 + 圆点，不再用厚胶囊 */
+.ma-status {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-width: 52px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 11px;
+  gap: 6px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
 }
 
+.ma-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ma-status.is-on {
+  color: #15803d;
+}
+
+.ma-status.is-on::before {
+  background: #22c55e;
+}
+
+.ma-status.is-off {
+  color: #a16207;
+}
+
+.ma-status.is-off::before {
+  background: #f59e0b;
+}
+
+/* 拒付率：靠字色分级，仅高危轻微底色 */
+.ma-rejection {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .ma-rejection--ok {
-  color: #64748b;
-  background: #f1f5f9;
+  color: #94a3b8;
+  font-weight: 500;
 }
 
 .ma-rejection--mild {
-  color: #c2410c;
-  background: #fff7ed;
-  border: 1px solid #fdba74;
+  color: #ea580c;
 }
 
 .ma-rejection--warn {
-  color: #b91c1c;
-  background: #fee2e2;
-  border: 1px solid #fca5a5;
+  color: #dc2626;
 }
 
 .ma-rejection--danger {
   color: #fff;
   background: #dc2626;
-  border: 1px solid #b91c1c;
-  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
-}
-
-.ma-header-rejection {
   padding: 2px 8px;
-  border-radius: 6px;
-  font-weight: 600;
-}
-
-.ma-header-rejection--ok {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.ma-header-rejection--mild {
-  background: rgba(251, 146, 60, 0.35);
-}
-
-.ma-header-rejection--warn,
-.ma-header-rejection--danger {
-  background: rgba(248, 113, 113, 0.45);
-}
-
-.ma-header-rejection strong {
-  font-size: 14px;
+  border-radius: 4px;
+  font-weight: 700;
 }
 
 .merchant-analysis-empty {
@@ -167,14 +232,14 @@
 }
 
 .merchant-export-btn {
-  background: linear-gradient(180deg, #4ade80 0%, #16a34a 100%) !important;
+  background: #16a34a !important;
   border: none !important;
   color: #fff !important;
   font-weight: 500;
-  box-shadow: 0 2px 8px rgba(22, 163, 74, 0.35);
+  box-shadow: none !important;
 }
 
 .merchant-export-btn:hover {
-  background: linear-gradient(180deg, #86efac 0%, #15803d 100%) !important;
+  background: #15803d !important;
   color: #fff !important;
 }

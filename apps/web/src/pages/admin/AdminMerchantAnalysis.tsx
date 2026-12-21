@@ -331,31 +331,39 @@ export default function AdminMerchantAnalysis({
           <div key={m.merchantId} className="merchant-analysis-card">
             <div className="merchant-analysis-card-header">
               <div className="merchant-analysis-card-title">
-                #{m.rank} 商家ID: {m.merchantId}
-                <span className={`ma-status ma-status--header ${m.isOnline ? 'is-on' : 'is-off'}`}>
+                <span className="ma-rank">#{m.rank}</span>
+                <span className="ma-mid">商家ID {m.merchantId}</span>
+                <span className={`ma-live ${m.isOnline ? 'is-on' : 'is-off'}`}>
+                  <i />
                   {m.isOnline
                     ? `在线 ${m.onlineCampaignCount}/${m.campaignCount}`
-                    : `已停 ${m.campaignCount} 条`}
+                    : `已停 ${m.campaignCount}`}
                 </span>
               </div>
               <div className="merchant-analysis-card-metrics">
                 <span>
-                  最长投放<strong>{m.maxActiveDays}天</strong>
+                  <em>最长投放</em>
+                  <strong>{m.maxActiveDays}天</strong>
                 </span>
                 <span>
-                  总预算<strong>{money(m.totalBudget)}</strong>
+                  <em>预算</em>
+                  <strong>{money(m.totalBudget)}</strong>
                 </span>
                 <span>
-                  总广告费<strong>{money(m.totalCost)}</strong>
+                  <em>广告费</em>
+                  <strong>{money(m.totalCost)}</strong>
                 </span>
                 <span>
-                  总佣金<strong>{money(m.totalCommission)}</strong>
+                  <em>佣金</em>
+                  <strong>{money(m.totalCommission)}</strong>
                 </span>
-                <span className={`ma-header-rejection ma-header-rejection--${rejectionTone(m.rejectionRate)}`}>
-                  拒付率<strong>{m.rejectionRate.toFixed(1)}%</strong>
+                <span className={`ma-metric-rejection ma-metric-rejection--${rejectionTone(m.rejectionRate)}`}>
+                  <em>拒付率</em>
+                  <strong>{m.rejectionRate.toFixed(1)}%</strong>
                 </span>
                 <span>
-                  总ROI<strong style={{ color: roiColor(m.roi) }}>{m.roi.toFixed(2)}</strong>
+                  <em>ROI</em>
+                  <strong style={{ color: roiColor(m.roi) }}>{m.roi.toFixed(2)}</strong>
                 </span>
               </div>
             </div>

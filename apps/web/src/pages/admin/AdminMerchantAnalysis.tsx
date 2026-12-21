@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, message, Pagination, Select, Spin, Table } from 'antd';
+import { useCallback, useEffect, useMemo, useState, type Key } from 'react';
+import { Button, Empty, Input, message, Pagination, Select, Spin, Table } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import { FileExcelOutlined } from '@ant-design/icons';
 import { api, type ApiResult } from '../../api/client';
 import { exportMerchantAnalysisExcel } from '../../utils/exportExcel';
@@ -26,6 +27,25 @@ interface CampaignRow {
   cr: number;
   epc: number;
   cpc: number;
+  roi: number;
+}
+
+interface CampaignDailyRow {
+  date: string;
+  campaignId: string;
+  campaignName: string;
+  affiliateAlias: string;
+  merchantId: string;
+  dailyBudget: number;
+  impressions: number;
+  clicks: number;
+  cost: number;
+  orderCount: number;
+  commission: number;
+  rejectedCommission?: number;
+  affiliateClicks: number;
+  epc: number;
+  avgCpc: number;
   roi: number;
 }
 
@@ -94,6 +114,107 @@ function onlineTag(online: boolean) {
     </span>
   );
 }
+
+function campaignRowKey(r: CampaignRow) {
+  return `${r.userId}|${r.campaignName}|${r.affiliateAlias}`;
+}
+
+function formatDayLabel(dateStr: string) {
+  const parts = dateStr.split('-');
+  if (parts.length >= 3) return `${parts[1]}-${parts[2]}`;
+  return dateStr;
+}
+
+function matchCampaignDaily(row: CampaignRow, d: CampaignDailyRow) {
+  return (
+    d.campaignName.trim().toLowerCase() === row.campaignName.trim().toLowerCase() &&
+    (d.affiliateAlias || '').toLowerCase() === (row.affiliateAlias || '').toLowerCase()
+  );
+}
+
+const dailyColumns: ColumnsType<CampaignDailyRow> = [
+  {
+    title: '日期',
+    dataIndex: 'date',
+    width: 72,
+    align: 'center',
+    render: (d: string) => <span className="ma-day">{formatDayLabel(d)}</span>,
+  },
+  {
+    title: '预算',
+    dataIndex: 'dailyBudget',
+    width: 72,
+    align: 'right',
+    render: (v: number) => money(v),
+  },
+  {
+    title: '展示',
+    dataIndex: 'impressions',
+    width: 72,
+    align: 'right',
+    render: (v: number) => v.toLocaleString(),
+  },
+  {
+    title: '点击',
+    dataIndex: 'clicks',
+    width: 64,
+    align: 'right',
+    render: (v: number) => v.toLocaleString(),
+  },
+  {
+    title: '广告费',
+    dataIndex: 'cost',
+    width: 88,
+    align: 'right',
+    render: (v: number) => money(v),
+  },
+  {
+    title: '订单',
+    dataIndex: 'orderCount',
+    width: 56,
+    align: 'right',
+  },
+  {
+    title: '佣金',
+    dataIndex: 'commission',
+    width: 88,
+    align: 'right',
+    render: (v: number) => money(v),
+  },
+  {
+    title: '拒付',
+    dataIndex: 'rejectedCommission',
+    width: 80,
+    align: 'right',
+    render: (v: number | undefined) => {
+      const n = Number(v ?? 0);
+      return n > 0 ? (
+        <span className="ma-daily-reject">{money(n)}</span>
+      ) : (
+        <span className="ma-daily-muted">{money(0)}</span>
+      );
+    },
+  },
+  {
+    title: '拒付率',
+    width: 80,
+    align: 'center',
+    render: (_, r) => {
+      const rejected = Number(r.rejectedCommission ?? 0);
+      const rate = r.commission > 0 ? (rejected / r.commission) * 100 : 0;
+      return rejectionRateText(rate);
+    },
+  },
+  {
+    title: 'ROI',
+    dataIndex: 'roi',
+    width: 64,
+    align: 'right',
+    render: (v: number) => (
+      <span style={{ color: roiColor(v), fontWeight: 600 }}>{Number(v).toFixed(2)}</span>
+    ),
+  },
+];
 
 const campaignColumns = [
   { title: '用户', dataIndex: 'username', width: 88 },
@@ -223,6 +344,9 @@ export default function AdminMerchantAnalysis({
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [data, setData] = useState<MerchantAnalysisData | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  const [dailyByUser, setDailyByUser] = useState<Record<number, CampaignDailyRow[]>>({});
+  const [dailyLoadingUsers, setDailyLoadingUsers] = useState<Record<number, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -243,6 +367,113 @@ export default function AdminMerchantAnalysis({
   useEffect(() => {
     setPage(1);
   }, [search, startDate, endDate, sortBy]);
+
+  useEffect(() => {
+    setDailyByUser({});
+    setDailyLoadingUsers({});
+    setExpandedKeys([]);
+  }, [startDate, endDate]);
+
+  const ensureUserDaily = useCallback(
+    async (userId: number) => {
+      if (dailyByUser[userId] || dailyLoadingUsers[userId]) return;
+      setDailyLoadingUsers((prev) => ({ ...prev, [userId]: true }));
+      try {
+        const { data: res } = await api.get<ApiResult<{ rows: CampaignDailyRow[] }>>(
+          '/reports/campaign-daily',
+          {
+            params: {
+              userId,
+              startDate,
+              endDate,
+              statusMode: 'all',
+            },
+          },
+        );
+        if (res.success) {
+          setDailyByUser((prev) => ({ ...prev, [userId]: res.data.rows ?? [] }));
+        }
+      } catch {
+        message.error('按天投放明细加载失败');
+      } finally {
+        setDailyLoadingUsers((prev) => ({ ...prev, [userId]: false }));
+      }
+    },
+    [dailyByUser, dailyLoadingUsers, startDate, endDate],
+  );
+
+  const dailyForRow = useCallback(
+    (row: CampaignRow) => {
+      const rows = dailyByUser[row.userId] ?? [];
+      return rows
+        .filter((d) => matchCampaignDaily(row, d))
+        .sort((a, b) => b.date.localeCompare(a.date));
+    },
+    [dailyByUser],
+  );
+
+  const onExpandChange = useCallback(
+    (keys: readonly Key[]) => {
+      const next = keys.map(String);
+      setExpandedKeys(next);
+      for (const key of next) {
+        const userId = Number(String(key).split('|')[0]);
+        if (Number.isFinite(userId)) void ensureUserDaily(userId);
+      }
+    },
+    [ensureUserDaily],
+  );
+
+  const expandable = useMemo(
+    () => ({
+      expandedRowKeys: expandedKeys,
+      onExpandedRowsChange: onExpandChange,
+      expandRowByClick: false,
+      expandedRowRender: (row: CampaignRow) => {
+        const loadingDaily = !!dailyLoadingUsers[row.userId] && !dailyByUser[row.userId];
+        const days = dailyForRow(row);
+        if (loadingDaily) {
+          return (
+            <div className="ma-daily-panel">
+              <Spin size="small" tip="加载每日投放…" />
+            </div>
+          );
+        }
+        if (!days.length) {
+          return (
+            <div className="ma-daily-panel">
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该区间没有这天投放明细" />
+            </div>
+          );
+        }
+        return (
+          <div className="ma-daily-panel">
+            <div className="ma-daily-panel__title">
+              {row.username} · {row.campaignName || row.campaignId} · {startDate} ~ {endDate}（
+              {days.length} 天）
+            </div>
+            <Table
+              rowKey={(d) => `${d.date}|${d.campaignId}`}
+              dataSource={days}
+              columns={dailyColumns}
+              pagination={false}
+              size="small"
+              scroll={{ x: 780 }}
+            />
+          </div>
+        );
+      },
+    }),
+    [
+      expandedKeys,
+      onExpandChange,
+      dailyLoadingUsers,
+      dailyByUser,
+      dailyForRow,
+      startDate,
+      endDate,
+    ],
+  );
 
   const handleSearch = () => {
     setSearch(searchInput.trim());
@@ -283,7 +514,7 @@ export default function AdminMerchantAnalysis({
         {data && (
           <span style={{ color: '#64748b', fontSize: 13 }}>
             共 {data.total} 个商家，显示第 {(data.page - 1) * data.pageSize + 1} –{' '}
-            {Math.min(data.page * data.pageSize, data.total)} 条
+            {Math.min(data.page * data.pageSize, data.total)} 条 · 点系列左侧展开看每日投放
           </span>
         )}
         <Select
@@ -369,12 +600,13 @@ export default function AdminMerchantAnalysis({
             </div>
             <div className="merchant-analysis-card-body">
               <Table
-                rowKey={(r) => `${r.userId}|${r.campaignName}|${r.affiliateAlias}`}
+                rowKey={campaignRowKey}
                 dataSource={m.campaigns}
                 columns={campaignColumns}
                 pagination={false}
                 size="small"
                 scroll={{ x: 1340 }}
+                expandable={expandable}
               />
             </div>
           </div>

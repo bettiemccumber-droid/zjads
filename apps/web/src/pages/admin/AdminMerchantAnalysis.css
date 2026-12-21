@@ -225,6 +225,45 @@
   font-weight: 700;
 }
 
+.ma-daily-panel {
+  margin: 4px 0 8px 36px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #eef1f5;
+  border-radius: 8px;
+}
+
+.ma-daily-panel__title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.ma-daily-panel .ant-table-thead > tr > th {
+  background: #fff !important;
+  font-size: 11px;
+}
+
+.ma-daily-panel .ant-table-tbody > tr > td {
+  font-size: 12px;
+  background: #fff;
+}
+
+.ma-day {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #334155;
+}
+
+.ma-daily-reject {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.ma-daily-muted {
+  color: #94a3b8;
+}
+
 .merchant-analysis-empty {
   padding: 48px 0;
   text-align: center;

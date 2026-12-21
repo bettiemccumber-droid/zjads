@@ -192,17 +192,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: middle;
-  border-left: 2px solid #64748b;
-  padding-left: 8px;
 }
 
-.ma-user-repeat {
-  display: inline-block;
-  width: 2px;
-  height: 12px;
-  margin-left: 0;
-  background: #e5e7eb;
-  vertical-align: middle;
+.ma-user-start .ma-user-name {
+  border-left: 2px solid #64748b;
+  padding-left: 8px;
 }
 
 .ma-campaign-name {

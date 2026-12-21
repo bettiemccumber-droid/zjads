@@ -222,19 +222,13 @@ function campaignRowClassName(rows: CampaignRow[], record: CampaignRow, index: n
   return `ma-campaign-row${userChanged ? ' ma-user-start' : ''}`;
 }
 
-function buildCampaignColumns(rows: CampaignRow[]) {
+function buildCampaignColumns(_rows: CampaignRow[]) {
   return [
   {
     title: '用户',
     dataIndex: 'username',
     width: 88,
-    render: (name: string, r: CampaignRow, index: number) => {
-      const prev = index > 0 ? rows[index - 1] : null;
-      if (prev && prev.userId === r.userId) {
-        return <span className="ma-user-repeat" aria-hidden />;
-      }
-      return <span className="ma-user-name">{name}</span>;
-    },
+    render: (name: string) => <span className="ma-user-name">{name || '—'}</span>,
   },
   {
     title: '广告系列',

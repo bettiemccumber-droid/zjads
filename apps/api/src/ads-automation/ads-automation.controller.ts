@@ -599,6 +599,7 @@ export class AdsAutomationController {
       mccCustomerId: string;
       loginCustomerId?: string;
       refreshToken?: string;
+      useSharedApiProfile?: boolean;
       oauthClientId?: string;
       oauthClientSecret?: string;
       developerToken?: string;
@@ -606,6 +607,27 @@ export class AdsAutomationController {
   ) {
     this.assertWriter(user);
     return ok(await this.ads.createConnection(user.id, body));
+  }
+
+  @Get('google-ads/shared-api-profile')
+  async getSharedApiProfile(@CurrentUser() user: AuthUser) {
+    return ok(await this.ads.getSharedApiProfile());
+  }
+
+  @Post('google-ads/shared-api-profile')
+  async upsertSharedApiProfile(
+    @CurrentUser() user: AuthUser,
+    @Body()
+    body: {
+      label?: string;
+      oauthClientId: string;
+      oauthClientSecret: string;
+      developerToken: string;
+      refreshToken: string;
+    },
+  ) {
+    this.assertWriter(user);
+    return ok(await this.ads.upsertSharedApiProfile(body), '已保存公司级 API 凭据');
   }
 
   @Delete('google-ads/connections/:mccCustomerId')

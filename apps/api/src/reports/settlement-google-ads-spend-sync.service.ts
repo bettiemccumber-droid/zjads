@@ -437,10 +437,12 @@ export class SettlementGoogleAdsSpendSyncService {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    useSharedApiProfile?: boolean;
     oauthClientId?: string;
     oauthClientSecretEnc?: string;
     developerTokenEnc?: string;
   }): GoogleAdsCredentials | null {
+    if (connection.useSharedApiProfile) return null;
     return buildGoogleAdsCredentials(googleAdsAppConfig(), {
       mccCustomerId: connection.mccCustomerId,
       loginCustomerId: connection.loginCustomerId,
@@ -451,16 +453,38 @@ export class SettlementGoogleAdsSpendSyncService {
     });
   }
 
-  /** 本条无凭据时，借用同 MCC 号下其他同事已保存的独立项目凭据 */
+  private async credentialsFromSharedProfile(
+    loginCustomerId: string,
+  ): Promise<GoogleAdsCredentials | null> {
+    const row = await this.prisma.googleAdsSharedApiProfile.findUnique({ where: { id: 1 } });
+    if (!row) return null;
+    const login = digits(loginCustomerId);
+    if (login.length < 10) return null;
+    return buildGoogleAdsCredentials(googleAdsAppConfig(), {
+      mccCustomerId: login,
+      loginCustomerId: login,
+      refreshToken: this.readRefreshToken(row.refreshTokenEnc),
+      oauthClientId: row.oauthClientId,
+      oauthClientSecret: this.readSecret(row.oauthClientSecretEnc),
+      developerToken: this.readSecret(row.developerTokenEnc),
+    });
+  }
+
+  /** 共享凭据 / 本条 / 同 MCC 借用 */
   private async resolveCredentials(connection: {
     id?: number;
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    useSharedApiProfile?: boolean;
     oauthClientId?: string;
     oauthClientSecretEnc?: string;
     developerTokenEnc?: string;
   }): Promise<GoogleAdsCredentials | null> {
+    const login = digits(connection.loginCustomerId) || digits(connection.mccCustomerId);
+    if (connection.useSharedApiProfile) {
+      return this.credentialsFromSharedProfile(login);
+    }
     const own = this.credentialsFor(connection);
     if (own) return own;
     const mcc = digits(connection.mccCustomerId);
@@ -473,6 +497,11 @@ export class SettlementGoogleAdsSpendSyncService {
       orderBy: { updatedAt: 'desc' },
     });
     for (const row of candidates) {
+      if (row.useSharedApiProfile) {
+        const shared = await this.credentialsFromSharedProfile(login || row.mccCustomerId);
+        if (shared) return shared;
+        continue;
+      }
       const hasCustom =
         Boolean((row.oauthClientId ?? '').trim()) &&
         Boolean(row.oauthClientSecretEnc) &&
@@ -482,10 +511,7 @@ export class SettlementGoogleAdsSpendSyncService {
       if (creds) {
         return {
           ...creds,
-          loginCustomerId:
-            digits(connection.loginCustomerId) ||
-            digits(connection.mccCustomerId) ||
-            creds.loginCustomerId,
+          loginCustomerId: login || creds.loginCustomerId,
         };
       }
     }

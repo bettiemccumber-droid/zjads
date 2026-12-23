@@ -1197,8 +1197,9 @@ export class AdsAutomationService implements OnModuleInit {
   }
 
   /**
-   * 登记 MCC。刷新令牌留空表示沿用原来的或环境变量里的。
-   * 可选 oauthClientId / oauthClientSecret / developerToken：三者同填时该 MCC 走独立 Google 项目；留空不影响其它连接。
+   * 登记 MCC。
+   * - useSharedApiProfile=true：用公司级第二套凭据（marshall），各人只填自己的 MCC 号即可
+   * - 默认 false：走环境变量（bettie）；可选本条覆盖仍保留给高级用法
    */
   async createConnection(
     ownerUserId: number,
@@ -1206,6 +1207,7 @@ export class AdsAutomationService implements OnModuleInit {
       mccCustomerId: string;
       loginCustomerId?: string;
       refreshToken?: string;
+      useSharedApiProfile?: boolean;
       oauthClientId?: string;
       oauthClientSecret?: string;
       developerToken?: string;
@@ -1216,22 +1218,30 @@ export class AdsAutomationService implements OnModuleInit {
       throw new BadRequestException('请填写 Google 经理账号客户号（10 位数字），不要选广告数据源');
     }
     const login = digits(input.loginCustomerId ?? '') || mcc;
+    const useShared = Boolean(input.useSharedApiProfile);
+    if (useShared) {
+      const shared = await this.credentialsFromSharedProfile(login);
+      if (!shared) {
+        throw new BadRequestException('请先在上方保存公司级第二套 API 凭据（marshall），再勾选使用');
+      }
+    }
+
     const token = input.refreshToken?.trim() ?? '';
     const oauthClientId = input.oauthClientId?.trim() ?? '';
     const oauthClientSecret = input.oauthClientSecret?.trim() ?? '';
     const developerToken = input.developerToken?.trim() ?? '';
     const customParts = [oauthClientId, oauthClientSecret, developerToken].filter(Boolean).length;
-    if (customParts > 0 && customParts < 3) {
+    if (!useShared && customParts > 0 && customParts < 3) {
       throw new BadRequestException(
-        '使用独立 Google 项目时，请同时填写 OAuth Client ID、Client Secret 和开发者令牌',
+        '使用本条独立凭据时，请同时填写 OAuth Client ID、Client Secret 和开发者令牌',
       );
     }
-    if (customParts === 3 && !token) {
+    if (!useShared && customParts === 3 && !token) {
       const existing = await this.prisma.googleAdsConnection.findUnique({
         where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId: mcc } },
       });
       if (!existing?.refreshTokenEnc) {
-        throw new BadRequestException('独立项目须同时填写该邮箱授权得到的刷新令牌');
+        throw new BadRequestException('本条独立凭据须同时填写刷新令牌');
       }
     }
 
@@ -1241,24 +1251,95 @@ export class AdsAutomationService implements OnModuleInit {
         ownerUserId,
         mccCustomerId: mcc,
         loginCustomerId: login,
-        refreshTokenEnc: token ? this.encryptRefreshToken(token) : '',
-        oauthClientId: oauthClientId || '',
-        oauthClientSecretEnc: oauthClientSecret ? this.encryptSecret(oauthClientSecret) : '',
-        developerTokenEnc: developerToken ? this.encryptSecret(developerToken) : '',
+        useSharedApiProfile: useShared,
+        refreshTokenEnc: !useShared && token ? this.encryptRefreshToken(token) : '',
+        oauthClientId: !useShared && oauthClientId ? oauthClientId : '',
+        oauthClientSecretEnc:
+          !useShared && oauthClientSecret ? this.encryptSecret(oauthClientSecret) : '',
+        developerTokenEnc: !useShared && developerToken ? this.encryptSecret(developerToken) : '',
       },
       update: {
         loginCustomerId: login,
-        ...(token ? { refreshTokenEnc: this.encryptRefreshToken(token) } : {}),
-        ...(customParts === 3
+        useSharedApiProfile: useShared,
+        ...(useShared
           ? {
-              oauthClientId,
-              oauthClientSecretEnc: this.encryptSecret(oauthClientSecret),
-              developerTokenEnc: this.encryptSecret(developerToken),
+              // 改走共享凭据时清掉本条覆盖，避免误用
+              refreshTokenEnc: '',
+              oauthClientId: '',
+              oauthClientSecretEnc: '',
+              developerTokenEnc: '',
             }
-          : {}),
+          : {
+              ...(token ? { refreshTokenEnc: this.encryptRefreshToken(token) } : {}),
+              ...(customParts === 3
+                ? {
+                    oauthClientId,
+                    oauthClientSecretEnc: this.encryptSecret(oauthClientSecret),
+                    developerTokenEnc: this.encryptSecret(developerToken),
+                  }
+                : {}),
+            }),
       },
     });
     return this.connectionView(row);
+  }
+
+  /** 公司级第二套凭据（只返回是否已配置，不回传密钥） */
+  async getSharedApiProfile() {
+    const row = await this.prisma.googleAdsSharedApiProfile.findUnique({ where: { id: 1 } });
+    return {
+      configured: Boolean(
+        row &&
+          row.oauthClientId.trim() &&
+          row.oauthClientSecretEnc &&
+          row.developerTokenEnc &&
+          row.refreshTokenEnc,
+      ),
+      label: row?.label || 'marshall',
+      oauthClientId: row?.oauthClientId || '',
+      updatedAt: row?.updatedAt ?? null,
+    };
+  }
+
+  /** 管理员保存公司级第二套 API 凭据（marshall）；全公司 MCC 可勾选复用 */
+  async upsertSharedApiProfile(input: {
+    label?: string;
+    oauthClientId: string;
+    oauthClientSecret: string;
+    developerToken: string;
+    refreshToken: string;
+  }) {
+    const oauthClientId = input.oauthClientId.trim();
+    const oauthClientSecret = input.oauthClientSecret.trim();
+    const developerToken = input.developerToken.trim();
+    const refreshToken = input.refreshToken.trim();
+    if (!oauthClientId || !oauthClientSecret || !developerToken || !refreshToken) {
+      throw new BadRequestException('请填写 Client ID、Client Secret、开发者令牌和刷新令牌');
+    }
+    const row = await this.prisma.googleAdsSharedApiProfile.upsert({
+      where: { id: 1 },
+      create: {
+        id: 1,
+        label: (input.label ?? 'marshall').trim() || 'marshall',
+        oauthClientId,
+        oauthClientSecretEnc: this.encryptSecret(oauthClientSecret),
+        developerTokenEnc: this.encryptSecret(developerToken),
+        refreshTokenEnc: this.encryptRefreshToken(refreshToken),
+      },
+      update: {
+        label: (input.label ?? 'marshall').trim() || 'marshall',
+        oauthClientId,
+        oauthClientSecretEnc: this.encryptSecret(oauthClientSecret),
+        developerTokenEnc: this.encryptSecret(developerToken),
+        refreshTokenEnc: this.encryptRefreshToken(refreshToken),
+      },
+    });
+    return {
+      configured: true,
+      label: row.label,
+      oauthClientId: row.oauthClientId,
+      updatedAt: row.updatedAt,
+    };
   }
 
   /**
@@ -1335,18 +1416,21 @@ export class AdsAutomationService implements OnModuleInit {
       await this.prisma.googleAdsConnection.deleteMany({ where: { id: { in: invalidIds } } });
     }
     const valid = connections.filter((row) => isGoogleMccId(row.mccCustomerId));
+    const sharedProfile = await this.getSharedApiProfile();
     return {
       appReady: googleAdsAppReady(app),
       hasEnvRefreshToken: Boolean(app.refreshToken),
       hasEnvLoginCustomerId: Boolean(app.loginCustomerId),
       apiVersion: app.apiVersion,
       missing,
+      sharedProfile,
       connections: valid.map((row) => ({
         id: row.id,
         mccCustomerId: row.mccCustomerId,
         loginCustomerId: row.loginCustomerId,
         hasRefreshToken: Boolean(row.refreshTokenEnc),
         hasCustomOAuth: this.hasCustomOAuth(row),
+        useSharedApiProfile: Boolean(row.useSharedApiProfile),
         customerCount: row._count.customers,
       })),
     };
@@ -2677,6 +2761,7 @@ export class AdsAutomationService implements OnModuleInit {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    useSharedApiProfile?: boolean;
     oauthClientId?: string;
     oauthClientSecretEnc?: string;
     developerTokenEnc?: string;
@@ -2687,6 +2772,7 @@ export class AdsAutomationService implements OnModuleInit {
       loginCustomerId: row.loginCustomerId,
       hasRefreshToken: Boolean(row.refreshTokenEnc),
       hasCustomOAuth: this.hasCustomOAuth(row),
+      useSharedApiProfile: Boolean(row.useSharedApiProfile),
     };
   }
 
@@ -2702,14 +2788,36 @@ export class AdsAutomationService implements OnModuleInit {
     );
   }
 
+  private async credentialsFromSharedProfile(
+    loginCustomerId: string,
+  ): Promise<GoogleAdsCredentials | null> {
+    const row = await this.prisma.googleAdsSharedApiProfile.findUnique({ where: { id: 1 } });
+    if (!row) return null;
+    const login =
+      digits(loginCustomerId) ||
+      '';
+    if (login.length < 10) return null;
+    return buildGoogleAdsCredentials(googleAdsAppConfig(), {
+      mccCustomerId: login,
+      loginCustomerId: login,
+      refreshToken: this.readRefreshToken(row.refreshTokenEnc),
+      oauthClientId: row.oauthClientId,
+      oauthClientSecret: this.readSecret(row.oauthClientSecretEnc),
+      developerToken: this.readSecret(row.developerTokenEnc),
+    });
+  }
+
   private credentialsFor(connection: {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    useSharedApiProfile?: boolean;
     oauthClientId?: string;
     oauthClientSecretEnc?: string;
     developerTokenEnc?: string;
   }): GoogleAdsCredentials | null {
+    // 共享凭据走 resolveCredentials（异步读公司级配置）
+    if (connection.useSharedApiProfile) return null;
     return buildGoogleAdsCredentials(googleAdsAppConfig(), {
       mccCustomerId: connection.mccCustomerId,
       loginCustomerId: connection.loginCustomerId,
@@ -2721,18 +2829,26 @@ export class AdsAutomationService implements OnModuleInit {
   }
 
   /**
-   * 本条连接有凭据则用本条；否则在同一 MCC 号下借用其他同事已保存的独立项目凭据。
-   * 这样管理员只需配置一次，其他人只加 MCC 号即可同步/上广告。
+   * 1) 勾选共享 → 公司级 marshall 凭据 + 本 MCC 登录号
+   * 2) 本条自定义 / 环境变量
+   * 3) 同 MCC 号下借用同事已保存的凭据（兼容旧数据）
    */
   private async resolveCredentials(connection: {
     id?: number;
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    useSharedApiProfile?: boolean;
     oauthClientId?: string;
     oauthClientSecretEnc?: string;
     developerTokenEnc?: string;
   }): Promise<GoogleAdsCredentials | null> {
+    const login =
+      digits(connection.loginCustomerId) || digits(connection.mccCustomerId) || '';
+    if (connection.useSharedApiProfile) {
+      return this.credentialsFromSharedProfile(login);
+    }
+
     const own = this.credentialsFor(connection);
     if (own) return own;
 
@@ -2749,17 +2865,17 @@ export class AdsAutomationService implements OnModuleInit {
       orderBy: { updatedAt: 'desc' },
     });
     for (const row of candidates) {
-      // 只借用「配了独立项目」或「本条存了刷新令牌」的连接，避免空连接互相回退
+      if (row.useSharedApiProfile) {
+        const shared = await this.credentialsFromSharedProfile(login || row.mccCustomerId);
+        if (shared) return shared;
+        continue;
+      }
       if (!this.hasCustomOAuth(row) && !row.refreshTokenEnc) continue;
       const creds = this.credentialsFor(row);
       if (creds) {
         return {
           ...creds,
-          // 登录客户号仍优先用当前连接自己的 MCC，避免串到别人的 login id
-          loginCustomerId:
-            digits(connection.loginCustomerId) ||
-            digits(connection.mccCustomerId) ||
-            creds.loginCustomerId,
+          loginCustomerId: login || creds.loginCustomerId,
         };
       }
     }
@@ -2771,7 +2887,6 @@ export class AdsAutomationService implements OnModuleInit {
       where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId } },
     });
     if (connection) return this.resolveCredentials(connection);
-    // 当前用户尚未保存该 MCC：仍允许用公司内同号连接的凭据（只读调用）
     const mcc = normalizeMccKey(mccCustomerId);
     const shared = await this.prisma.googleAdsConnection.findFirst({
       where: { mccCustomerId: mcc },

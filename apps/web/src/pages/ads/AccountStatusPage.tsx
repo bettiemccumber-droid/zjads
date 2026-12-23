@@ -30,7 +30,15 @@ interface AdsConnection {
   loginCustomerId: string;
   hasRefreshToken: boolean;
   hasCustomOAuth?: boolean;
+  useSharedApiProfile?: boolean;
   customerCount: number;
+}
+
+interface SharedApiProfile {
+  configured: boolean;
+  label: string;
+  oauthClientId: string;
+  updatedAt: string | null;
 }
 
 interface AdsSetup {
@@ -39,6 +47,7 @@ interface AdsSetup {
   hasEnvLoginCustomerId: boolean;
   apiVersion: string;
   missing: string[];
+  sharedProfile?: SharedApiProfile;
   connections: AdsConnection[];
 }
 
@@ -119,11 +128,13 @@ function digitsOnly(value: string) {
 export default function AccountStatusPage() {
   const { user } = useAuth();
   const [form] = Form.useForm();
+  const [sharedForm] = Form.useForm();
   const [board, setBoard] = useState<Board>({
     summary: { total: 0, enabled: 0, suspended: 0, closed: 0, unknown: 0 },
     rows: [],
   });
   const [setup, setSetup] = useState<AdsSetup | null>(null);
+  const [savingShared, setSavingShared] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [mccFilter, setMccFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<AccountStatusFilter>('all');
@@ -248,9 +259,97 @@ export default function AccountStatusPage() {
             type="success"
             showIcon
             style={{ marginBottom: 12 }}
-            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认用环境变量；独立项目由管理员在对应 MCC 上配置一次即可，其他同事只需添加同一 MCC 号。`}
+            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认环境变量（原邮箱）；marshall 套件在下方「公司级第二套凭据」只配一次，各人自己的 MCC 勾选即可。`}
           />
         )}
+
+        <Card size="small" title="公司级第二套 API 凭据（marshall）" style={{ marginBottom: 16 }}>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            全公司只配一次：用 marshall 的 Client / 开发者令牌 / Refresh token。员工在自己的 MCC
+            里勾选「使用第二套凭据」即可套用 Google Ads API；Ads 后台需把 marshall
+            加成该 MCC 用户。密钥保存在服务器，不必发给同事。
+          </Typography.Paragraph>
+          {setup?.sharedProfile?.configured ? (
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`已配置（${setup.sharedProfile.label}）${setup.sharedProfile.oauthClientId ? ` · ${setup.sharedProfile.oauthClientId.slice(0, 24)}…` : ''}`}
+            />
+          ) : (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="尚未配置第二套凭据" />
+          )}
+          <Form
+            form={sharedForm}
+            layout="vertical"
+            onFinish={async (values: {
+              oauthClientId: string;
+              oauthClientSecret: string;
+              developerToken: string;
+              refreshToken: string;
+            }) => {
+              setSavingShared(true);
+              try {
+                const res = await api.post<ApiResult<SharedApiProfile>>('/google-ads/shared-api-profile', values);
+                if (!res.data.success) {
+                  message.error(res.data.message || '保存失败');
+                  return;
+                }
+                message.success('已保存公司级凭据');
+                sharedForm.resetFields();
+                await load();
+              } catch (err) {
+                const apiMessage = (err as { response?: { data?: { message?: string | string[] } } }).response?.data
+                  ?.message;
+                message.error(Array.isArray(apiMessage) ? apiMessage.join('；') : apiMessage || '保存失败');
+              } finally {
+                setSavingShared(false);
+              }
+            }}
+          >
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item
+                  name="oauthClientId"
+                  label="OAuth Client ID"
+                  rules={[{ required: true, message: '必填' }]}
+                >
+                  <Input placeholder="marshall 项目的 Client ID" autoComplete="off" />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  name="oauthClientSecret"
+                  label="OAuth Client Secret"
+                  rules={[{ required: true, message: '必填' }]}
+                >
+                  <Input.Password placeholder="Client Secret" autoComplete="new-password" />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  name="developerToken"
+                  label="开发者令牌"
+                  rules={[{ required: true, message: '必填' }]}
+                >
+                  <Input.Password placeholder="Basic 开发者令牌" autoComplete="new-password" />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  name="refreshToken"
+                  label="Refresh token"
+                  rules={[{ required: true, message: '必填' }]}
+                >
+                  <Input.Password placeholder="Playground 换出的 Refresh token" autoComplete="new-password" />
+                </Form.Item>
+              </Col>
+            </Row>
+            <Button type="primary" htmlType="submit" loading={savingShared}>
+              保存第二套凭据
+            </Button>
+          </Form>
+        </Card>
 
         <Table
           rowKey="id"
@@ -278,7 +377,8 @@ export default function AccountStatusPage() {
               title: '凭据',
               key: 'creds',
               render: (_: unknown, row: AdsConnection) => {
-                if (row.hasCustomOAuth) return '独立项目';
+                if (row.useSharedApiProfile) return '第二套(marshall)';
+                if (row.hasCustomOAuth) return '本条独立';
                 if (row.hasRefreshToken) return '本条令牌';
                 if (setup?.hasEnvRefreshToken) return '环境变量';
                 return '缺失';
@@ -292,7 +392,13 @@ export default function AccountStatusPage() {
                     size="small"
                     icon={<SyncOutlined />}
                     loading={syncingMcc === row.mccCustomerId}
-                    disabled={setup != null && !setup.appReady && !row.hasCustomOAuth}
+                    disabled={
+                      setup != null &&
+                      !setup.appReady &&
+                      !row.hasCustomOAuth &&
+                      !row.useSharedApiProfile &&
+                      !setup.sharedProfile?.configured
+                    }
                     onClick={() => {
                       setSyncingMcc(row.mccCustomerId);
                       void syncConnections(row.mccCustomerId)
@@ -329,7 +435,10 @@ export default function AccountStatusPage() {
             loading={syncingAll}
             disabled={
               !googleConnections.length ||
-              (setup != null && !setup.appReady && !googleConnections.some((row) => row.hasCustomOAuth))
+              (setup != null &&
+                !setup.appReady &&
+                !setup.sharedProfile?.configured &&
+                !googleConnections.some((row) => row.hasCustomOAuth || row.useSharedApiProfile))
             }
             onClick={() => {
               setSyncingAll(true);
@@ -345,18 +454,16 @@ export default function AccountStatusPage() {
           </Button>
         </Space>
 
-        <Typography.Text strong>添加 / 更新 MCC</Typography.Text>
+        <Typography.Text strong>添加 / 更新自己的 MCC</Typography.Text>
         <Form
           form={form}
           layout="vertical"
           style={{ marginTop: 8 }}
+          initialValues={{ useSharedApiProfile: false }}
           onFinish={async (values: {
             mccCustomerId: string;
             loginCustomerId?: string;
-            refreshToken?: string;
-            oauthClientId?: string;
-            oauthClientSecret?: string;
-            developerToken?: string;
+            useSharedApiProfile?: boolean;
           }) => {
             setSaving(true);
             try {
@@ -365,10 +472,7 @@ export default function AccountStatusPage() {
               const saved = await api.post<ApiResult<unknown>>('/google-ads/connections', {
                 mccCustomerId: mcc,
                 loginCustomerId: login,
-                refreshToken: values.refreshToken,
-                oauthClientId: values.oauthClientId,
-                oauthClientSecret: values.oauthClientSecret,
-                developerToken: values.developerToken,
+                useSharedApiProfile: Boolean(values.useSharedApiProfile),
               });
               if (!saved.data.success) {
                 message.error(saved.data.message || '保存失败');
@@ -376,6 +480,7 @@ export default function AccountStatusPage() {
               }
               await syncConnections(mcc);
               form.resetFields();
+              form.setFieldsValue({ useSharedApiProfile: false });
             } catch (err) {
               const apiMessage = (err as { response?: { data?: { message?: string | string[] } } }).response?.data?.message;
               message.error(Array.isArray(apiMessage) ? apiMessage.join('；') : apiMessage || '保存失败');
@@ -398,7 +503,7 @@ export default function AccountStatusPage() {
                     },
                   },
                 ]}
-                extra="只填 10 位数字，例如 520-616-2115。可添加多个。"
+                extra="各人填自己的 MCC（10 位数字）。"
               >
                 <Input placeholder="5206162115" />
               </Form.Item>
@@ -407,39 +512,27 @@ export default function AccountStatusPage() {
               <Form.Item
                 name="loginCustomerId"
                 label="登录客户号（可选）"
-                extra="一般与 MCC 相同，可留空。只有从上级 MCC 登录时才需要另填。"
+                extra="一般与 MCC 相同，可留空。"
               >
                 <Input placeholder="默认等于 MCC" />
               </Form.Item>
             </Col>
             <Col span={8}>
               <Form.Item
-                name="refreshToken"
-                label="刷新令牌（可选）"
-                extra={setup?.hasEnvRefreshToken ? '留空则用环境变量；独立项目须填写' : 'OAuth refresh token'}
+                name="useSharedApiProfile"
+                label="API 凭据"
+                valuePropName="checked"
+                extra={
+                  setup?.sharedProfile?.configured
+                    ? '勾选=用 marshall 第二套；不勾选=用原环境变量'
+                    : '请先在上方保存第二套凭据后再勾选'
+                }
               >
-                <Input.Password placeholder="留空表示用环境变量" autoComplete="new-password" />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            独立 Google 项目：由管理员填一次（刷新令牌 + 下面三项）并保存即可，同事只需添加同一 MCC
-            号、这几项留空，系统会自动借用已保存的凭据，不必互相传密钥。普通 MCC 全部留空，继续用环境变量。
-          </Typography.Paragraph>
-          <Row gutter={12}>
-            <Col span={8}>
-              <Form.Item name="oauthClientId" label="OAuth Client ID（可选）">
-                <Input placeholder="仅独立项目时填写" autoComplete="off" />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="oauthClientSecret" label="OAuth Client Secret（可选）">
-                <Input.Password placeholder="仅独立项目时填写" autoComplete="new-password" />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="developerToken" label="开发者令牌（可选）">
-                <Input.Password placeholder="仅独立项目时填写" autoComplete="new-password" />
+                <Switch
+                  checkedChildren="第二套(marshall)"
+                  unCheckedChildren="环境变量"
+                  disabled={!setup?.sharedProfile?.configured}
+                />
               </Form.Item>
             </Col>
           </Row>

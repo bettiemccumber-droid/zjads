@@ -141,6 +141,7 @@ export default function AccountStatusPage() {
   const [saving, setSaving] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingMcc, setSyncingMcc] = useState<string | null>(null);
+  const [togglingProfileMcc, setTogglingProfileMcc] = useState<string | null>(null);
   const [verificationText, setVerificationText] = useState('');
   const [markingVerification, setMarkingVerification] = useState(false);
 
@@ -220,6 +221,25 @@ export default function AccountStatusPage() {
     await load();
   };
 
+  const toggleSharedProfile = async (row: AdsConnection, useShared: boolean) => {
+    setTogglingProfileMcc(row.mccCustomerId);
+    try {
+      const saved = await api.post<ApiResult<unknown>>('/google-ads/connections', {
+        mccCustomerId: row.mccCustomerId,
+        loginCustomerId: row.loginCustomerId || row.mccCustomerId,
+        useSharedApiProfile: useShared,
+      });
+      if (!saved.data.success) {
+        message.error(saved.data.message || '切换失败');
+        return;
+      }
+      message.success(useShared ? '已切到第二套(marshall)' : '已切回环境变量');
+      await syncConnections(row.mccCustomerId);
+    } finally {
+      setTogglingProfileMcc(null);
+    }
+  };
+
   const removeConnection = async (mccCustomerId: string) => {
     const removed = await api.delete<ApiResult<unknown>>(
       `/google-ads/connections/${encodeURIComponent(mccCustomerId)}`,
@@ -290,12 +310,37 @@ export default function AccountStatusPage() {
             {
               title: '凭据',
               key: 'creds',
+              width: 220,
               render: (_: unknown, row: AdsConnection) => {
-                if (row.useSharedApiProfile) return '第二套(marshall)';
-                if (row.hasCustomOAuth) return '本条独立';
-                if (row.hasRefreshToken) return '本条令牌';
-                if (setup?.hasEnvRefreshToken) return '环境变量';
-                return '缺失';
+                const sharedReady = Boolean(setup?.sharedProfile?.configured);
+                const tip = row.hasCustomOAuth
+                  ? '本条独立凭据'
+                  : row.hasRefreshToken && !row.useSharedApiProfile
+                    ? '本条令牌'
+                    : !sharedReady
+                      ? '请管理员先在「广告数据源」配置第二套'
+                      : '打开=marshall 第二套；关闭=环境变量';
+                return (
+                  <Tooltip title={tip}>
+                    <Switch
+                      size="small"
+                      checked={Boolean(row.useSharedApiProfile)}
+                      checkedChildren="第二套"
+                      unCheckedChildren="环境变量"
+                      loading={togglingProfileMcc === row.mccCustomerId}
+                      disabled={!sharedReady && !row.useSharedApiProfile}
+                      onChange={(checked) => {
+                        void toggleSharedProfile(row, checked).catch((err) => {
+                          const apiMessage = (err as { response?: { data?: { message?: string | string[] } } })
+                            .response?.data?.message;
+                          message.error(
+                            Array.isArray(apiMessage) ? apiMessage.join('；') : apiMessage || '切换失败',
+                          );
+                        });
+                      }}
+                    />
+                  </Tooltip>
+                );
               },
             },
             {

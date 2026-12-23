@@ -248,7 +248,7 @@ export default function AccountStatusPage() {
             type="success"
             showIcon
             style={{ marginBottom: 12 }}
-            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认用环境变量；某个 MCC 属于另一 Google 项目时，在下方一并填写该项目的 Client / 开发者令牌 / 刷新令牌。`}
+            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认用环境变量；独立项目由管理员在对应 MCC 上配置一次即可，其他同事只需添加同一 MCC 号。`}
           />
         )}
 
@@ -423,7 +423,8 @@ export default function AccountStatusPage() {
             </Col>
           </Row>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            独立 Google 项目（如另一邮箱的 Basic）：下面三项与刷新令牌一起填；普通 MCC 全部留空即可，不影响现有配置。
+            独立 Google 项目：由管理员填一次（刷新令牌 + 下面三项）并保存即可，同事只需添加同一 MCC
+            号、这几项留空，系统会自动借用已保存的凭据，不必互相传密钥。普通 MCC 全部留空，继续用环境变量。
           </Typography.Paragraph>
           <Row gutter={12}>
             <Col span={8}>

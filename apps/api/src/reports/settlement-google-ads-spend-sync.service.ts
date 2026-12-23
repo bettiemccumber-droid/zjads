@@ -298,7 +298,7 @@ export class SettlementGoogleAdsSpendSyncService {
     const allCreds: GoogleAdsCredentials[] = [];
 
     for (const connection of connections) {
-      const creds = this.credentialsFor(connection);
+      const creds = await this.resolveCredentials(connection);
       if (!creds) {
         // 连接在但无令牌：仍登记子账号，credentialCandidates 为空 → no_permission
         for (const child of connection.customers) {
@@ -449,6 +449,47 @@ export class SettlementGoogleAdsSpendSyncService {
       oauthClientSecret: this.readSecret(connection.oauthClientSecretEnc ?? ''),
       developerToken: this.readSecret(connection.developerTokenEnc ?? ''),
     });
+  }
+
+  /** 本条无凭据时，借用同 MCC 号下其他同事已保存的独立项目凭据 */
+  private async resolveCredentials(connection: {
+    id?: number;
+    mccCustomerId: string;
+    loginCustomerId: string;
+    refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
+  }): Promise<GoogleAdsCredentials | null> {
+    const own = this.credentialsFor(connection);
+    if (own) return own;
+    const mcc = digits(connection.mccCustomerId);
+    if (!mcc) return null;
+    const candidates = await this.prisma.googleAdsConnection.findMany({
+      where: {
+        mccCustomerId: mcc,
+        ...(connection.id ? { id: { not: connection.id } } : {}),
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    for (const row of candidates) {
+      const hasCustom =
+        Boolean((row.oauthClientId ?? '').trim()) &&
+        Boolean(row.oauthClientSecretEnc) &&
+        Boolean(row.developerTokenEnc);
+      if (!hasCustom && !row.refreshTokenEnc) continue;
+      const creds = this.credentialsFor(row);
+      if (creds) {
+        return {
+          ...creds,
+          loginCustomerId:
+            digits(connection.loginCustomerId) ||
+            digits(connection.mccCustomerId) ||
+            creds.loginCustomerId,
+        };
+      }
+    }
+    return null;
   }
 
   private readRefreshToken(payload: string): string {

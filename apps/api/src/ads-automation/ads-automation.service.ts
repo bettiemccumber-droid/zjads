@@ -385,7 +385,10 @@ export class AdsAutomationService implements OnModuleInit {
       await this.prisma.googleAdsConnection.deleteMany({ where: { id: { in: invalidIds } } });
     }
     const googleConnections = connections.filter((row) => isGoogleMccId(row.mccCustomerId));
-    const liveConnections = googleConnections.filter((row) => this.credentialsFor(row));
+    const liveConnections: typeof googleConnections = [];
+    for (const row of googleConnections) {
+      if (await this.resolveCredentials(row)) liveConnections.push(row);
+    }
     if (liveConnections.length) return this.liveAccountBoard(liveConnections);
     const registered = new Map<string, {
       mccCustomerId: string;
@@ -1366,30 +1369,24 @@ export class AdsAutomationService implements OnModuleInit {
       );
     }
     const appReady = googleAdsAppReady();
-    const hasUsableCustom = connections.some(
-      (row) => this.hasCustomOAuth(row) && Boolean(row.refreshTokenEnc),
-    );
-    if (!appReady && !hasUsableCustom) {
-      throw new BadRequestException(
-        '请先在服务器环境变量配置 Google Ads，或在本条 MCC 填写完整的独立项目凭据',
-      );
-    }
     const synced: Array<{ mccCustomerId: string; loginCustomerId: string; customerCount: number }> = [];
     const failed: Array<{ mccCustomerId: string; message: string }> = [];
     for (const connection of connections) {
-      if (!this.credentialsFor(connection)) {
+      const creds = await this.resolveCredentials(connection);
+      if (!creds) {
         failed.push({
           mccCustomerId: connection.mccCustomerId,
-          message: '缺少刷新令牌或经理账号客户号，无法调用 Google Ads',
+          message: appReady
+            ? '缺少刷新令牌或经理账号客户号，无法调用 Google Ads（可让已配置独立项目的同事先保存该 MCC）'
+            : '请先在环境变量配置 Google Ads，或由管理员在该 MCC 上保存完整独立项目凭据',
         });
         continue;
       }
       try {
-        const customerCount = await this.syncConnection(connection);
-        const creds = this.credentialsFor(connection);
+        const customerCount = await this.syncConnection(connection, creds);
         synced.push({
           mccCustomerId: connection.mccCustomerId,
-          loginCustomerId: creds?.loginCustomerId ?? '',
+          loginCustomerId: creds.loginCustomerId,
           customerCount,
         });
       } catch (error) {
@@ -1657,10 +1654,12 @@ export class AdsAutomationService implements OnModuleInit {
     const connection = await this.prisma.googleAdsConnection.findUnique({
       where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId: job.mccCustomerId } },
     });
-    const creds = connection ? this.credentialsFor(connection) : null;
+    const creds = connection
+      ? await this.resolveCredentials(connection)
+      : await this.credentialsForCampaign(ownerUserId, job.mccCustomerId);
     if (creds && connection && job.campaign && (job.campaign.status === 'WAITING_SUBMIT' || job.campaign.status === 'SUBMIT_FAILED')) {
       const ready = await this.prisma.googleAdsCustomer.count({ where: { connectionId: connection.id } });
-      if (!ready) await this.syncConnection(connection);
+      if (!ready) await this.syncConnection(connection, creds);
       await this.submitCreate(ownerUserId, job.campaign.id, creds);
       return this.getJob(ownerUserId, id);
     }
@@ -1682,7 +1681,7 @@ export class AdsAutomationService implements OnModuleInit {
 
     if (creds && connection) {
       const ready = await this.prisma.googleAdsCustomer.count({ where: { connectionId: connection.id } });
-      if (!ready) await this.syncConnection(connection);
+      if (!ready) await this.syncConnection(connection, creds);
     }
     const customer = await this.pickCustomer(ownerUserId, job.mccCustomerId, customerId);
     const suggested = await this.suggestCampaignName(ownerUserId, job, account.affiliateAlias);
@@ -1835,7 +1834,7 @@ export class AdsAutomationService implements OnModuleInit {
     if (!child) {
       throw new BadRequestException('找不到该客户号对应的 MCC 连接，请先同步广告账户');
     }
-    const creds = this.credentialsFor(child.connection);
+    const creds = await this.resolveCredentials(child.connection);
     if (!creds) {
       throw new BadRequestException('Google Ads API 未配置或 MCC 刷新令牌无效');
     }
@@ -2721,11 +2720,64 @@ export class AdsAutomationService implements OnModuleInit {
     });
   }
 
+  /**
+   * 本条连接有凭据则用本条；否则在同一 MCC 号下借用其他同事已保存的独立项目凭据。
+   * 这样管理员只需配置一次，其他人只加 MCC 号即可同步/上广告。
+   */
+  private async resolveCredentials(connection: {
+    id?: number;
+    mccCustomerId: string;
+    loginCustomerId: string;
+    refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
+  }): Promise<GoogleAdsCredentials | null> {
+    const own = this.credentialsFor(connection);
+    if (own) return own;
+
+    const mcc = normalizeMccKey(connection.mccCustomerId);
+    const numeric = digits(connection.mccCustomerId);
+    const candidates = await this.prisma.googleAdsConnection.findMany({
+      where: {
+        OR: [
+          { mccCustomerId: mcc },
+          ...(numeric && numeric !== mcc ? [{ mccCustomerId: numeric }] : []),
+        ],
+        ...(connection.id ? { id: { not: connection.id } } : {}),
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    for (const row of candidates) {
+      // 只借用「配了独立项目」或「本条存了刷新令牌」的连接，避免空连接互相回退
+      if (!this.hasCustomOAuth(row) && !row.refreshTokenEnc) continue;
+      const creds = this.credentialsFor(row);
+      if (creds) {
+        return {
+          ...creds,
+          // 登录客户号仍优先用当前连接自己的 MCC，避免串到别人的 login id
+          loginCustomerId:
+            digits(connection.loginCustomerId) ||
+            digits(connection.mccCustomerId) ||
+            creds.loginCustomerId,
+        };
+      }
+    }
+    return null;
+  }
+
   private async credentialsForCampaign(ownerUserId: number, mccCustomerId: string) {
     const connection = await this.prisma.googleAdsConnection.findUnique({
       where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId } },
     });
-    return connection ? this.credentialsFor(connection) : null;
+    if (connection) return this.resolveCredentials(connection);
+    // 当前用户尚未保存该 MCC：仍允许用公司内同号连接的凭据（只读调用）
+    const mcc = normalizeMccKey(mccCustomerId);
+    const shared = await this.prisma.googleAdsConnection.findFirst({
+      where: { mccCustomerId: mcc },
+      orderBy: { updatedAt: 'desc' },
+    });
+    return shared ? this.resolveCredentials(shared) : null;
   }
 
   private encryptRefreshToken(token: string): string {
@@ -2758,16 +2810,19 @@ export class AdsAutomationService implements OnModuleInit {
    * 用 customer_client 覆盖这条 MCC 下的子账号，并统计当前启用的系列。
    * 对仍显示 ENABLED 的号再查广告客户验证，避免「验证暂停」被当成空闲。
    */
-  private async syncConnection(connection: {
-    id: number;
-    mccCustomerId: string;
-    loginCustomerId: string;
-    refreshTokenEnc: string;
-    oauthClientId?: string;
-    oauthClientSecretEnc?: string;
-    developerTokenEnc?: string;
-  }): Promise<number> {
-    const creds = this.credentialsFor(connection);
+  private async syncConnection(
+    connection: {
+      id: number;
+      mccCustomerId: string;
+      loginCustomerId: string;
+      refreshTokenEnc: string;
+      oauthClientId?: string;
+      oauthClientSecretEnc?: string;
+      developerTokenEnc?: string;
+    },
+    resolvedCreds?: GoogleAdsCredentials | null,
+  ): Promise<number> {
+    const creds = resolvedCreds ?? (await this.resolveCredentials(connection));
     if (!creds) throw new BadRequestException('这条 MCC 还不能调用 Google Ads');
     const children = await this.googleAds.listChildAccounts(creds);
     const seen = new Set<string>();

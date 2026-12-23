@@ -51,6 +51,7 @@ import {
   GoogleAdsCredentials,
   GoogleAdsRequestError,
   acknowledgePolicySave,
+  buildGoogleAdsCredentials,
   googleAdsAppConfig,
   googleAdsAppReady,
   isVerificationBlocking,
@@ -1194,10 +1195,18 @@ export class AdsAutomationService implements OnModuleInit {
 
   /**
    * 登记 MCC。刷新令牌留空表示沿用原来的或环境变量里的。
+   * 可选 oauthClientId / oauthClientSecret / developerToken：三者同填时该 MCC 走独立 Google 项目；留空不影响其它连接。
    */
   async createConnection(
     ownerUserId: number,
-    input: { mccCustomerId: string; loginCustomerId?: string; refreshToken?: string },
+    input: {
+      mccCustomerId: string;
+      loginCustomerId?: string;
+      refreshToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
+      developerToken?: string;
+    },
   ) {
     const mcc = normalizeMccKey(input.mccCustomerId);
     if (!/^\d{6,16}$/.test(mcc)) {
@@ -1205,6 +1214,24 @@ export class AdsAutomationService implements OnModuleInit {
     }
     const login = digits(input.loginCustomerId ?? '') || mcc;
     const token = input.refreshToken?.trim() ?? '';
+    const oauthClientId = input.oauthClientId?.trim() ?? '';
+    const oauthClientSecret = input.oauthClientSecret?.trim() ?? '';
+    const developerToken = input.developerToken?.trim() ?? '';
+    const customParts = [oauthClientId, oauthClientSecret, developerToken].filter(Boolean).length;
+    if (customParts > 0 && customParts < 3) {
+      throw new BadRequestException(
+        '使用独立 Google 项目时，请同时填写 OAuth Client ID、Client Secret 和开发者令牌',
+      );
+    }
+    if (customParts === 3 && !token) {
+      const existing = await this.prisma.googleAdsConnection.findUnique({
+        where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId: mcc } },
+      });
+      if (!existing?.refreshTokenEnc) {
+        throw new BadRequestException('独立项目须同时填写该邮箱授权得到的刷新令牌');
+      }
+    }
+
     const row = await this.prisma.googleAdsConnection.upsert({
       where: { ownerUserId_mccCustomerId: { ownerUserId, mccCustomerId: mcc } },
       create: {
@@ -1212,10 +1239,20 @@ export class AdsAutomationService implements OnModuleInit {
         mccCustomerId: mcc,
         loginCustomerId: login,
         refreshTokenEnc: token ? this.encryptRefreshToken(token) : '',
+        oauthClientId: oauthClientId || '',
+        oauthClientSecretEnc: oauthClientSecret ? this.encryptSecret(oauthClientSecret) : '',
+        developerTokenEnc: developerToken ? this.encryptSecret(developerToken) : '',
       },
       update: {
         loginCustomerId: login,
         ...(token ? { refreshTokenEnc: this.encryptRefreshToken(token) } : {}),
+        ...(customParts === 3
+          ? {
+              oauthClientId,
+              oauthClientSecretEnc: this.encryptSecret(oauthClientSecret),
+              developerTokenEnc: this.encryptSecret(developerToken),
+            }
+          : {}),
       },
     });
     return this.connectionView(row);
@@ -1306,6 +1343,7 @@ export class AdsAutomationService implements OnModuleInit {
         mccCustomerId: row.mccCustomerId,
         loginCustomerId: row.loginCustomerId,
         hasRefreshToken: Boolean(row.refreshTokenEnc),
+        hasCustomOAuth: this.hasCustomOAuth(row),
         customerCount: row._count.customers,
       })),
     };
@@ -1316,9 +1354,6 @@ export class AdsAutomationService implements OnModuleInit {
    * 多个 MCC 时某个失败不阻断其它，返回成功与失败明细。
    */
   async syncGoogleAds(ownerUserId: number, mccCustomerId?: string) {
-    if (!googleAdsAppReady()) {
-      throw new BadRequestException('请先在服务器环境变量里配置 Google Ads 开发者令牌和 OAuth 客户端');
-    }
     const where = mccCustomerId?.trim()
       ? { ownerUserId, mccCustomerId: normalizeMccKey(mccCustomerId) }
       : { ownerUserId };
@@ -1328,6 +1363,15 @@ export class AdsAutomationService implements OnModuleInit {
         mccCustomerId?.trim()
           ? '找不到这条 MCC 连接，请先保存'
           : '请先保存至少一个 MCC 客户号。刷新令牌可以写在环境变量，也可以按 MCC 单独保存',
+      );
+    }
+    const appReady = googleAdsAppReady();
+    const hasUsableCustom = connections.some(
+      (row) => this.hasCustomOAuth(row) && Boolean(row.refreshTokenEnc),
+    );
+    if (!appReady && !hasUsableCustom) {
+      throw new BadRequestException(
+        '请先在服务器环境变量配置 Google Ads，或在本条 MCC 填写完整的独立项目凭据',
       );
     }
     const synced: Array<{ mccCustomerId: string; loginCustomerId: string; customerCount: number }> = [];
@@ -2634,36 +2678,47 @@ export class AdsAutomationService implements OnModuleInit {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
   }) {
     return {
       id: row.id,
       mccCustomerId: row.mccCustomerId,
       loginCustomerId: row.loginCustomerId,
       hasRefreshToken: Boolean(row.refreshTokenEnc),
+      hasCustomOAuth: this.hasCustomOAuth(row),
     };
+  }
+
+  private hasCustomOAuth(connection: {
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
+  }): boolean {
+    return Boolean(
+      (connection.oauthClientId ?? '').trim() &&
+        connection.oauthClientSecretEnc &&
+        connection.developerTokenEnc,
+    );
   }
 
   private credentialsFor(connection: {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
   }): GoogleAdsCredentials | null {
-    const app = googleAdsAppConfig();
-    if (!googleAdsAppReady(app)) return null;
-    const refreshToken = this.readRefreshToken(connection.refreshTokenEnc) || app.refreshToken;
-    const fromKey = digits(connection.mccCustomerId);
-    // 优先用本条 MCC 自己的登录客户号；不要被全局环境变量盖成别的经理号。
-    const loginCustomerId =
-      digits(connection.loginCustomerId) || (fromKey.length >= 10 ? fromKey : '') || app.loginCustomerId;
-    if (!refreshToken || loginCustomerId.length < 10) return null;
-    return {
-      developerToken: app.developerToken,
-      clientId: app.clientId,
-      clientSecret: app.clientSecret,
-      refreshToken,
-      loginCustomerId,
-      apiVersion: app.apiVersion,
-    };
+    return buildGoogleAdsCredentials(googleAdsAppConfig(), {
+      mccCustomerId: connection.mccCustomerId,
+      loginCustomerId: connection.loginCustomerId,
+      refreshToken: this.readRefreshToken(connection.refreshTokenEnc),
+      oauthClientId: connection.oauthClientId,
+      oauthClientSecret: this.readSecret(connection.oauthClientSecretEnc ?? ''),
+      developerToken: this.readSecret(connection.developerTokenEnc ?? ''),
+    });
   }
 
   private async credentialsForCampaign(ownerUserId: number, mccCustomerId: string) {
@@ -2675,6 +2730,19 @@ export class AdsAutomationService implements OnModuleInit {
 
   private encryptRefreshToken(token: string): string {
     return this.crypto.encrypt({ refreshToken: token.trim() });
+  }
+
+  private encryptSecret(value: string): string {
+    return this.crypto.encrypt({ value: value.trim() });
+  }
+
+  private readSecret(payload: string): string {
+    if (!payload) return '';
+    try {
+      return this.crypto.decrypt<{ value: string }>(payload).value.trim();
+    } catch {
+      return '';
+    }
   }
 
   private readRefreshToken(payload: string): string {
@@ -2695,6 +2763,9 @@ export class AdsAutomationService implements OnModuleInit {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
   }): Promise<number> {
     const creds = this.credentialsFor(connection);
     if (!creds) throw new BadRequestException('这条 MCC 还不能调用 Google Ads');

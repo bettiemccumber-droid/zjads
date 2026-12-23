@@ -29,6 +29,7 @@ interface AdsConnection {
   mccCustomerId: string;
   loginCustomerId: string;
   hasRefreshToken: boolean;
+  hasCustomOAuth?: boolean;
   customerCount: number;
 }
 
@@ -247,7 +248,7 @@ export default function AccountStatusPage() {
             type="success"
             showIcon
             style={{ marginBottom: 12 }}
-            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。${setup?.hasEnvRefreshToken ? '默认使用环境变量里的刷新令牌；某个 MCC 需要另一套令牌时可单独填写。' : '请在下方或环境变量中配置刷新令牌。'}`}
+            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认用环境变量；某个 MCC 属于另一 Google 项目时，在下方一并填写该项目的 Client / 开发者令牌 / 刷新令牌。`}
           />
         )}
 
@@ -274,9 +275,14 @@ export default function AccountStatusPage() {
               dataIndex: 'customerCount',
             },
             {
-              title: '令牌',
-              dataIndex: 'hasRefreshToken',
-              render: (value: boolean) => (value ? '本条已存' : setup?.hasEnvRefreshToken ? '用环境变量' : '缺失'),
+              title: '凭据',
+              key: 'creds',
+              render: (_: unknown, row: AdsConnection) => {
+                if (row.hasCustomOAuth) return '独立项目';
+                if (row.hasRefreshToken) return '本条令牌';
+                if (setup?.hasEnvRefreshToken) return '环境变量';
+                return '缺失';
+              },
             },
             {
               title: '操作',
@@ -286,7 +292,7 @@ export default function AccountStatusPage() {
                     size="small"
                     icon={<SyncOutlined />}
                     loading={syncingMcc === row.mccCustomerId}
-                    disabled={setup != null && !setup.appReady}
+                    disabled={setup != null && !setup.appReady && !row.hasCustomOAuth}
                     onClick={() => {
                       setSyncingMcc(row.mccCustomerId);
                       void syncConnections(row.mccCustomerId)
@@ -321,7 +327,10 @@ export default function AccountStatusPage() {
           <Button
             icon={<SyncOutlined />}
             loading={syncingAll}
-            disabled={!googleConnections.length || (setup != null && !setup.appReady)}
+            disabled={
+              !googleConnections.length ||
+              (setup != null && !setup.appReady && !googleConnections.some((row) => row.hasCustomOAuth))
+            }
             onClick={() => {
               setSyncingAll(true);
               void syncConnections()
@@ -341,7 +350,14 @@ export default function AccountStatusPage() {
           form={form}
           layout="vertical"
           style={{ marginTop: 8 }}
-          onFinish={async (values: { mccCustomerId: string; loginCustomerId?: string; refreshToken?: string }) => {
+          onFinish={async (values: {
+            mccCustomerId: string;
+            loginCustomerId?: string;
+            refreshToken?: string;
+            oauthClientId?: string;
+            oauthClientSecret?: string;
+            developerToken?: string;
+          }) => {
             setSaving(true);
             try {
               const mcc = digitsOnly(values.mccCustomerId);
@@ -350,6 +366,9 @@ export default function AccountStatusPage() {
                 mccCustomerId: mcc,
                 loginCustomerId: login,
                 refreshToken: values.refreshToken,
+                oauthClientId: values.oauthClientId,
+                oauthClientSecret: values.oauthClientSecret,
+                developerToken: values.developerToken,
               });
               if (!saved.data.success) {
                 message.error(saved.data.message || '保存失败');
@@ -397,13 +416,33 @@ export default function AccountStatusPage() {
               <Form.Item
                 name="refreshToken"
                 label="刷新令牌（可选）"
-                extra={setup?.hasEnvRefreshToken ? '留空则用环境变量；该 MCC 需另一邮箱授权时再填' : 'OAuth refresh token'}
+                extra={setup?.hasEnvRefreshToken ? '留空则用环境变量；独立项目须填写' : 'OAuth refresh token'}
               >
                 <Input.Password placeholder="留空表示用环境变量" autoComplete="new-password" />
               </Form.Item>
             </Col>
           </Row>
-          <Button type="primary" htmlType="submit" icon={<PlusOutlined />} loading={saving} disabled={setup != null && !setup.appReady}>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            独立 Google 项目（如另一邮箱的 Basic）：下面三项与刷新令牌一起填；普通 MCC 全部留空即可，不影响现有配置。
+          </Typography.Paragraph>
+          <Row gutter={12}>
+            <Col span={8}>
+              <Form.Item name="oauthClientId" label="OAuth Client ID（可选）">
+                <Input placeholder="仅独立项目时填写" autoComplete="off" />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="oauthClientSecret" label="OAuth Client Secret（可选）">
+                <Input.Password placeholder="仅独立项目时填写" autoComplete="new-password" />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="developerToken" label="开发者令牌（可选）">
+                <Input.Password placeholder="仅独立项目时填写" autoComplete="new-password" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Button type="primary" htmlType="submit" icon={<PlusOutlined />} loading={saving}>
             保存并同步此 MCC
           </Button>
         </Form>

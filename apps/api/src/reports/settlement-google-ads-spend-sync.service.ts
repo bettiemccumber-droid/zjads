@@ -4,6 +4,7 @@ import { parseLinkedCustomerIds } from '../ad-sources/linked-customer-ids.util';
 import {
   GoogleAdsClient,
   GoogleAdsCredentials,
+  buildGoogleAdsCredentials,
   googleAdsAppConfig,
   googleAdsAppReady,
 } from '../ads-automation/google-ads.client';
@@ -436,28 +437,33 @@ export class SettlementGoogleAdsSpendSyncService {
     mccCustomerId: string;
     loginCustomerId: string;
     refreshTokenEnc: string;
+    oauthClientId?: string;
+    oauthClientSecretEnc?: string;
+    developerTokenEnc?: string;
   }): GoogleAdsCredentials | null {
-    const app = googleAdsAppConfig();
-    if (!googleAdsAppReady(app)) return null;
-    const refreshToken = this.readRefreshToken(connection.refreshTokenEnc) || app.refreshToken;
-    const fromKey = digits(connection.mccCustomerId);
-    const loginCustomerId =
-      digits(connection.loginCustomerId) || (fromKey.length >= 10 ? fromKey : '') || app.loginCustomerId;
-    if (!refreshToken || loginCustomerId.length < 10) return null;
-    return {
-      developerToken: app.developerToken,
-      clientId: app.clientId,
-      clientSecret: app.clientSecret,
-      refreshToken,
-      loginCustomerId,
-      apiVersion: app.apiVersion,
-    };
+    return buildGoogleAdsCredentials(googleAdsAppConfig(), {
+      mccCustomerId: connection.mccCustomerId,
+      loginCustomerId: connection.loginCustomerId,
+      refreshToken: this.readRefreshToken(connection.refreshTokenEnc),
+      oauthClientId: connection.oauthClientId,
+      oauthClientSecret: this.readSecret(connection.oauthClientSecretEnc ?? ''),
+      developerToken: this.readSecret(connection.developerTokenEnc ?? ''),
+    });
   }
 
   private readRefreshToken(payload: string): string {
     if (!payload) return '';
     try {
       return this.crypto.decrypt<{ refreshToken: string }>(payload).refreshToken.trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private readSecret(payload: string): string {
+    if (!payload) return '';
+    try {
+      return this.crypto.decrypt<{ value: string }>(payload).value.trim();
     } catch {
       return '';
     }

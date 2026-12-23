@@ -1,5 +1,57 @@
 import assert from 'assert';
-import { googleAdsErrorMessage, parseChildAccounts, readCreatedResources } from './google-ads.client';
+import {
+  buildGoogleAdsCredentials,
+  googleAdsErrorMessage,
+  parseChildAccounts,
+  readCreatedResources,
+  type GoogleAdsAppConfig,
+} from './google-ads.client';
+
+const baseApp: GoogleAdsAppConfig = {
+  developerToken: 'env-dev',
+  clientId: 'env-client',
+  clientSecret: 'env-secret',
+  refreshToken: 'env-refresh',
+  loginCustomerId: '1111111111',
+  apiVersion: 'v26',
+};
+
+const envCreds = buildGoogleAdsCredentials(baseApp, {
+  mccCustomerId: '2222222222',
+  loginCustomerId: '2222222222',
+  refreshToken: '',
+});
+assert.ok(envCreds);
+assert.strictEqual(envCreds!.clientId, 'env-client');
+assert.strictEqual(envCreds!.refreshToken, 'env-refresh');
+assert.strictEqual(envCreds!.loginCustomerId, '2222222222');
+
+const customCreds = buildGoogleAdsCredentials(baseApp, {
+  mccCustomerId: '3333333333',
+  loginCustomerId: '3333333333',
+  refreshToken: 'marshall-refresh',
+  oauthClientId: 'marshall-client',
+  oauthClientSecret: 'marshall-secret',
+  developerToken: 'marshall-dev',
+});
+assert.ok(customCreds);
+assert.strictEqual(customCreds!.clientId, 'marshall-client');
+assert.strictEqual(customCreds!.clientSecret, 'marshall-secret');
+assert.strictEqual(customCreds!.developerToken, 'marshall-dev');
+assert.strictEqual(customCreds!.refreshToken, 'marshall-refresh');
+
+assert.strictEqual(
+  buildGoogleAdsCredentials(baseApp, {
+    mccCustomerId: '3333333333',
+    loginCustomerId: '3333333333',
+    refreshToken: '',
+    oauthClientId: 'marshall-client',
+    oauthClientSecret: 'marshall-secret',
+    developerToken: 'marshall-dev',
+  }),
+  null,
+  '自定义项目缺少 refresh token 时应失败',
+);
 
 assert.deepStrictEqual(
   readCreatedResources({

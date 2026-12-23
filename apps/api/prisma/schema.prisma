@@ -568,14 +568,19 @@ model CatalogMerchant {
 }
 
 /// 一个 MCC 一条连接。刷新令牌加密保存；loginCustomerId 是 Google 上的经理账号客户号。
+/// 可选 oauth_* / developer_token_enc：该 MCC 使用另一套 Google Cloud 项目时填写；留空则沿用环境变量。
 model GoogleAdsConnection {
-  id              Int      @id @default(autoincrement())
-  ownerUserId     Int      @map("owner_user_id")
-  mccCustomerId   String   @map("mcc_customer_id") @db.VarChar(16)
-  loginCustomerId String   @default("") @map("login_customer_id") @db.VarChar(16)
-  refreshTokenEnc String   @default("") @map("refresh_token_enc") @db.VarChar(2048)
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  id                   Int      @id @default(autoincrement())
+  ownerUserId          Int      @map("owner_user_id")
+  mccCustomerId        String   @map("mcc_customer_id") @db.VarChar(16)
+  loginCustomerId      String   @default("") @map("login_customer_id") @db.VarChar(16)
+  refreshTokenEnc      String   @default("") @map("refresh_token_enc") @db.VarChar(2048)
+  /// 可选：本 MCC 专用 OAuth Client ID（明文，便于识别是否自定义）
+  oauthClientId        String   @default("") @map("oauth_client_id") @db.VarChar(256)
+  oauthClientSecretEnc String   @default("") @map("oauth_client_secret_enc") @db.VarChar(2048)
+  developerTokenEnc    String   @default("") @map("developer_token_enc") @db.VarChar(2048)
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
 
   ownerUser User                 @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
   customers GoogleAdsCustomer[]

@@ -82,6 +82,54 @@ export function googleAdsAppReady(config = googleAdsAppConfig()): boolean {
   return Boolean(config.developerToken && config.clientId && config.clientSecret);
 }
 
+/** MCC 连接上已解密的鉴权字段（可选覆盖环境变量） */
+export type GoogleAdsConnectionAuth = {
+  mccCustomerId: string;
+  loginCustomerId: string;
+  /** 已解密的 refresh token；空则在非自定义模式下可回退环境变量 */
+  refreshToken: string;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
+  developerToken?: string;
+};
+
+/**
+ * 组装调用凭据：连接上三套自定义都齐 → 用连接的；否则用环境变量（旧行为不变）。
+ * 自定义模式下 refresh token 必须来自本连接，避免和别的项目的 token 混用。
+ */
+export function buildGoogleAdsCredentials(
+  app: GoogleAdsAppConfig,
+  connection: GoogleAdsConnectionAuth,
+): GoogleAdsCredentials | null {
+  const customClientId = (connection.oauthClientId ?? '').trim();
+  const customClientSecret = (connection.oauthClientSecret ?? '').trim();
+  const customDevToken = (connection.developerToken ?? '').trim();
+  const hasCustom =
+    Boolean(customClientId) && Boolean(customClientSecret) && Boolean(customDevToken);
+
+  if (!hasCustom && !googleAdsAppReady(app)) return null;
+
+  const refreshToken = hasCustom
+    ? connection.refreshToken.trim()
+    : connection.refreshToken.trim() || app.refreshToken;
+  const fromKey = digitsOnly(connection.mccCustomerId);
+  const loginCustomerId =
+    digitsOnly(connection.loginCustomerId) ||
+    (fromKey.length >= 10 ? fromKey : '') ||
+    (hasCustom ? '' : app.loginCustomerId);
+
+  if (!refreshToken || loginCustomerId.length < 10) return null;
+
+  return {
+    developerToken: hasCustom ? customDevToken : app.developerToken,
+    clientId: hasCustom ? customClientId : app.clientId,
+    clientSecret: hasCustom ? customClientSecret : app.clientSecret,
+    refreshToken,
+    loginCustomerId,
+    apiVersion: app.apiVersion,
+  };
+}
+
 /**
  * 从 Google Ads 错误体里取出可展示的原因（尽量带上字段路径）。
  */

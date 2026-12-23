@@ -594,7 +594,15 @@ export class AdsAutomationController {
   @Post('google-ads/connections')
   async createConnection(
     @CurrentUser() user: AuthUser,
-    @Body() body: { mccCustomerId: string; loginCustomerId?: string; refreshToken?: string },
+    @Body()
+    body: {
+      mccCustomerId: string;
+      loginCustomerId?: string;
+      refreshToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
+      developerToken?: string;
+    },
   ) {
     this.assertWriter(user);
     return ok(await this.ads.createConnection(user.id, body));

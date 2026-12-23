@@ -101,6 +101,25 @@ export default function AdSourcesPage({ adminMode = false }: AdSourcesPageProps)
   const [rangeTargetId, setRangeTargetId] = useState<RangeModalMode | null>(null);
   const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [form] = Form.useForm();
+  const [sharedForm] = Form.useForm();
+  const [sharedProfile, setSharedProfile] = useState<{
+    configured: boolean;
+    label: string;
+    oauthClientId: string;
+  } | null>(null);
+  const [savingShared, setSavingShared] = useState(false);
+
+  const loadSharedProfile = useCallback(async () => {
+    if (!adminMode) return;
+    try {
+      const { data } = await api.get<
+        ApiResult<{ configured: boolean; label: string; oauthClientId: string }>
+      >('/google-ads/shared-api-profile');
+      if (data.success) setSharedProfile(data.data);
+    } catch {
+      // 忽略：非管理员或接口未就绪
+    }
+  }, [adminMode]);
 
   const scopeUsername = useMemo(() => {
     if (searchParams.get('username')) return searchParams.get('username')!;
@@ -143,6 +162,10 @@ export default function AdSourcesPage({ adminMode = false }: AdSourcesPageProps)
   useEffect(() => {
     void loadEmployees();
   }, [loadEmployees]);
+
+  useEffect(() => {
+    void loadSharedProfile();
+  }, [loadSharedProfile]);
 
   useEffect(() => {
     void load();
@@ -382,6 +405,95 @@ export default function AdSourcesPage({ adminMode = false }: AdSourcesPageProps)
           message="管理员代员工管理 Google Sheet 广告数据"
           description="广告费来自 Sheet 导入，不是联盟采集。员工当天未导入 Sheet 时，工作台会看不到广告费。请在此为员工配置 Sheet 并导入。"
         />
+      )}
+
+      {adminMode && (
+        <Card title="公司级第二套 Google Ads API 凭据（marshall）" style={{ marginBottom: 16 }}>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            只在管理员这里配一次。员工在「账户状态」添加自己的 MCC，勾选「第二套(marshall)」即可；Ads
+            后台需把 marshall 邮箱加成该 MCC 用户。不必把密钥发给员工。
+          </Typography.Paragraph>
+          {sharedProfile?.configured ? (
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`已配置（${sharedProfile.label}）${sharedProfile.oauthClientId ? ` · ${sharedProfile.oauthClientId.slice(0, 28)}…` : ''}`}
+            />
+          ) : (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="尚未配置第二套凭据" />
+          )}
+          <Form
+            form={sharedForm}
+            layout="vertical"
+            onFinish={async (values: {
+              oauthClientId: string;
+              oauthClientSecret: string;
+              developerToken: string;
+              refreshToken: string;
+            }) => {
+              setSavingShared(true);
+              try {
+                const { data } = await api.post<
+                  ApiResult<{ configured: boolean; label: string; oauthClientId: string }>
+                >('/google-ads/shared-api-profile', values);
+                if (!data.success) {
+                  message.error(data.message || '保存失败');
+                  return;
+                }
+                message.success('已保存公司级凭据');
+                sharedForm.resetFields();
+                await loadSharedProfile();
+              } catch (err) {
+                const apiMessage = (err as { response?: { data?: { message?: string | string[] } } })
+                  .response?.data?.message;
+                message.error(
+                  Array.isArray(apiMessage) ? apiMessage.join('；') : apiMessage || '保存失败',
+                );
+              } finally {
+                setSavingShared(false);
+              }
+            }}
+          >
+            <Space direction="vertical" style={{ width: '100%' }} size="middle">
+              <Form.Item
+                name="oauthClientId"
+                label="OAuth Client ID"
+                rules={[{ required: true, message: '必填' }]}
+                style={{ marginBottom: 0 }}
+              >
+                <Input placeholder="marshall 项目 Client ID" autoComplete="off" />
+              </Form.Item>
+              <Form.Item
+                name="oauthClientSecret"
+                label="OAuth Client Secret"
+                rules={[{ required: true, message: '必填' }]}
+                style={{ marginBottom: 0 }}
+              >
+                <Input.Password placeholder="Client Secret" autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item
+                name="developerToken"
+                label="开发者令牌"
+                rules={[{ required: true, message: '必填' }]}
+                style={{ marginBottom: 0 }}
+              >
+                <Input.Password placeholder="Basic 开发者令牌" autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item
+                name="refreshToken"
+                label="Refresh token"
+                rules={[{ required: true, message: '必填' }]}
+                style={{ marginBottom: 0 }}
+              >
+                <Input.Password placeholder="Playground 换出的 Refresh token" autoComplete="new-password" />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" loading={savingShared}>
+                保存第二套凭据
+              </Button>
+            </Space>
+          </Form>
+        </Card>
       )}
 
       {adminMode && (

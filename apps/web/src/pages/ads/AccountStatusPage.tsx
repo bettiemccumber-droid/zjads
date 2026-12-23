@@ -128,13 +128,11 @@ function digitsOnly(value: string) {
 export default function AccountStatusPage() {
   const { user } = useAuth();
   const [form] = Form.useForm();
-  const [sharedForm] = Form.useForm();
   const [board, setBoard] = useState<Board>({
     summary: { total: 0, enabled: 0, suspended: 0, closed: 0, unknown: 0 },
     rows: [],
   });
   const [setup, setSetup] = useState<AdsSetup | null>(null);
-  const [savingShared, setSavingShared] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [mccFilter, setMccFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<AccountStatusFilter>('all');
@@ -259,97 +257,13 @@ export default function AccountStatusPage() {
             type="success"
             showIcon
             style={{ marginBottom: 12 }}
-            message={`API ${setup?.apiVersion ?? 'v26'} 已就绪。默认环境变量（原邮箱）；marshall 套件在下方「公司级第二套凭据」只配一次，各人自己的 MCC 勾选即可。`}
+            message={
+              setup?.sharedProfile?.configured
+                ? `API ${setup?.apiVersion ?? 'v26'} 已就绪。默认环境变量；本 MCC 已授权 marshall 时打开「第二套」开关即可（公司凭据由管理员在「广告数据源」配置）。`
+                : `API ${setup?.apiVersion ?? 'v26'} 已就绪。第二套(marshall)尚未由管理员配置，开关暂不可用。`
+            }
           />
         )}
-
-        <Card size="small" title="公司级第二套 API 凭据（marshall）" style={{ marginBottom: 16 }}>
-          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            全公司只配一次：用 marshall 的 Client / 开发者令牌 / Refresh token。员工在自己的 MCC
-            里勾选「使用第二套凭据」即可套用 Google Ads API；Ads 后台需把 marshall
-            加成该 MCC 用户。密钥保存在服务器，不必发给同事。
-          </Typography.Paragraph>
-          {setup?.sharedProfile?.configured ? (
-            <Alert
-              type="success"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message={`已配置（${setup.sharedProfile.label}）${setup.sharedProfile.oauthClientId ? ` · ${setup.sharedProfile.oauthClientId.slice(0, 24)}…` : ''}`}
-            />
-          ) : (
-            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="尚未配置第二套凭据" />
-          )}
-          <Form
-            form={sharedForm}
-            layout="vertical"
-            onFinish={async (values: {
-              oauthClientId: string;
-              oauthClientSecret: string;
-              developerToken: string;
-              refreshToken: string;
-            }) => {
-              setSavingShared(true);
-              try {
-                const res = await api.post<ApiResult<SharedApiProfile>>('/google-ads/shared-api-profile', values);
-                if (!res.data.success) {
-                  message.error(res.data.message || '保存失败');
-                  return;
-                }
-                message.success('已保存公司级凭据');
-                sharedForm.resetFields();
-                await load();
-              } catch (err) {
-                const apiMessage = (err as { response?: { data?: { message?: string | string[] } } }).response?.data
-                  ?.message;
-                message.error(Array.isArray(apiMessage) ? apiMessage.join('；') : apiMessage || '保存失败');
-              } finally {
-                setSavingShared(false);
-              }
-            }}
-          >
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item
-                  name="oauthClientId"
-                  label="OAuth Client ID"
-                  rules={[{ required: true, message: '必填' }]}
-                >
-                  <Input placeholder="marshall 项目的 Client ID" autoComplete="off" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="oauthClientSecret"
-                  label="OAuth Client Secret"
-                  rules={[{ required: true, message: '必填' }]}
-                >
-                  <Input.Password placeholder="Client Secret" autoComplete="new-password" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="developerToken"
-                  label="开发者令牌"
-                  rules={[{ required: true, message: '必填' }]}
-                >
-                  <Input.Password placeholder="Basic 开发者令牌" autoComplete="new-password" />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item
-                  name="refreshToken"
-                  label="Refresh token"
-                  rules={[{ required: true, message: '必填' }]}
-                >
-                  <Input.Password placeholder="Playground 换出的 Refresh token" autoComplete="new-password" />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Button type="primary" htmlType="submit" loading={savingShared}>
-              保存第二套凭据
-            </Button>
-          </Form>
-        </Card>
 
         <Table
           rowKey="id"
@@ -525,7 +439,7 @@ export default function AccountStatusPage() {
                 extra={
                   setup?.sharedProfile?.configured
                     ? '勾选=用 marshall 第二套；不勾选=用原环境变量'
-                    : '请先在上方保存第二套凭据后再勾选'
+                    : '请管理员先在「广告数据源」保存第二套凭据'
                 }
               >
                 <Switch

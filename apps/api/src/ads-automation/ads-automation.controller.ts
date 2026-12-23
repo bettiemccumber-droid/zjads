@@ -626,7 +626,9 @@ export class AdsAutomationController {
       refreshToken: string;
     },
   ) {
-    this.assertWriter(user);
+    if (user.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('只有管理员可以配置公司级 Google Ads 凭据');
+    }
     return ok(await this.ads.upsertSharedApiProfile(body), '已保存公司级 API 凭据');
   }
 

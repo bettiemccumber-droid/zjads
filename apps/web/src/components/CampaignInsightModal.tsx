@@ -375,7 +375,9 @@ export default function CampaignInsightModal({
               <DecisionBlock markdown={insight.decisionMarkdown || ''} />
             ) : (
               <Typography.Text type="secondary">
-                {loading ? 'AI 分析中…' : '暂无分析结果，点击「重新分析」生成'}
+                {loading
+                  ? 'AI 正在结合规则信号与投放数据进行分析…'
+                  : '暂无分析结果，点击「重新分析」生成'}
               </Typography.Text>
             )}
 

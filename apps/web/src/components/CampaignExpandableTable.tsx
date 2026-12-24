@@ -268,9 +268,22 @@ function pct(v: number) {
 }
 
 /**
- * 分析列：打开多维分析弹窗（只读建议，不改预算/状态）
+ * 分析列：多维 + AI 短决策；可一键执行预算/暂停（复用表格现有 live patch）
  */
-function OperationAnalysisCell({ row }: { row: CampaignSummaryRow }) {
+function OperationAnalysisCell({
+  row,
+  canExecute,
+  executing,
+  onExecute,
+}: {
+  row: CampaignSummaryRow;
+  canExecute: boolean;
+  executing: boolean;
+  onExecute: (insight: {
+    action: string;
+    suggestedBudget: number | null;
+  }) => Promise<void>;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="operation-analysis-cell">
@@ -283,7 +296,17 @@ function OperationAnalysisCell({ row }: { row: CampaignSummaryRow }) {
         title={row.operationSuggestion ? `系统建议：${row.operationSuggestion}` : '多维分析'}
         onClick={() => setOpen(true)}
       />
-      <CampaignInsightModal open={open} row={row} onClose={() => setOpen(false)} />
+      <CampaignInsightModal
+        open={open}
+        row={row}
+        onClose={() => setOpen(false)}
+        canExecute={canExecute}
+        executing={executing}
+        onExecute={async (insight) => {
+          await onExecute(insight);
+          setOpen(false);
+        }}
+      />
     </div>
   );
 }
@@ -924,13 +947,34 @@ export default function CampaignExpandableTable({
       width: 48,
       fixed: 'right',
       align: 'center',
-      render: (_, row) => <OperationAnalysisCell row={row} />,
+      render: (_, row) => (
+        <OperationAnalysisCell
+          row={row}
+          canExecute={canManageRow(row)}
+          executing={busyKey === campaignKey(row)}
+          onExecute={async (insight) => {
+            if (insight.action === 'pause') {
+              await patchLive(row, { status: 'PAUSED' });
+              return;
+            }
+            if (
+              (insight.action === 'increase_budget' || insight.action === 'decrease_budget') &&
+              insight.suggestedBudget != null &&
+              insight.suggestedBudget > 0
+            ) {
+              await patchLive(row, {
+                dailyBudgetUsd: insight.suggestedBudget.toFixed(2),
+              });
+            }
+          }}
+        />
+      ),
     });
 
     const totalWidth =
       cols.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 72), 0) + 48;
     return { columns: cols, scrollX: Math.max(totalWidth, 960) };
-  }, [optionalColumns, manageEnabled, busyKey, budgetDraft]);
+  }, [optionalColumns, manageEnabled, busyKey, budgetDraft, ownerUserId]);
 
   const columnSettings = (
     <Popover

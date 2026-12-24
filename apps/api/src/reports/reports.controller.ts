@@ -4,6 +4,7 @@ import { UserRole } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsNumber,
@@ -15,6 +16,11 @@ import {
 } from 'class-validator';
 import { ok } from '../common/api-response';
 import { CurrentUser } from '../auth/current-user.decorator';
+import {
+  buildDecisionMarkdown,
+  buildOperationHeadline,
+  enrichCampaignInsightWithAi,
+} from '../common/campaign-insight-ai';
 import {
   analyzeCampaignInsight,
   type CampaignInsightDayInput,
@@ -186,6 +192,11 @@ class CampaignInsightDto {
   @IsOptional()
   @IsNumber()
   targetRoas?: number;
+
+  /** 默认 true：用 GemAI 润色短决策；无密钥时自动回退规则模板 */
+  @IsOptional()
+  @IsBoolean()
+  useAi?: boolean;
 }
 
 class CommissionPayoutQuery {
@@ -414,22 +425,30 @@ export class ReportsController {
 
   /**
    * 单系列多维分析（暂停/加预算/减预算/优化）。
-   * 纯计算：不读不写业务库表，不改动现有汇总与操作建议字段。
+   * 规则引擎算结论；可选 GemAI 写成短决策文案。不写业务库、不改汇总字段。
    */
   @Post('campaign-insight')
-  campaignInsight(@Body() body: CampaignInsightDto) {
+  async campaignInsight(@Body() body: CampaignInsightDto) {
     const days = (body.days ?? []) as CampaignInsightDayInput[];
     const thresholds =
       body.targetRoas != null && Number.isFinite(body.targetRoas)
         ? { targetRoas: body.targetRoas, increaseRoas: body.targetRoas }
         : undefined;
-    return ok(
-      analyzeCampaignInsight(days, {
-        profile: body.profile ?? 'balanced',
-        fallbackBudget: body.fallbackBudget,
-        thresholds,
-      }),
-    );
+    const base = analyzeCampaignInsight(days, {
+      profile: body.profile ?? 'balanced',
+      fallbackBudget: body.fallbackBudget,
+      thresholds,
+    });
+    if (body.useAi === false) {
+      return ok({
+        ...base,
+        operationHeadline: buildOperationHeadline(base),
+        decisionMarkdown: buildDecisionMarkdown(base),
+        aiUsed: false,
+        analyzedAt: new Date().toISOString(),
+      });
+    }
+    return ok(await enrichCampaignInsightWithAi(base));
   }
 
   @Get('platform-daily')

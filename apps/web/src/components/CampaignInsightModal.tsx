@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Collapse, Modal, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Button,
+  Modal,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api, type ApiResult } from '../api/client';
 
 type InsightProfile = 'balanced' | 'aggressive' | 'conservative';
@@ -19,9 +28,13 @@ interface InsightSourceDaily {
   maxCpc?: number;
 }
 
-interface InsightSourceRow {
+export interface InsightSourceRow {
   campaignName: string;
+  campaignId?: string;
+  customerId?: string;
+  linkedCustomerIds?: string[];
   dailyBudget?: number;
+  campaignStatus?: string;
   daily?: InsightSourceDaily[];
 }
 
@@ -37,22 +50,16 @@ interface CampaignInsightResult {
   profile: InsightProfile;
   summary: {
     days: number;
-    impressions: number;
-    clicks: number;
     cost: number;
-    orderCount: number;
     commission: number;
     profit: number;
+    roas: number;
     ctrPct: number;
     cpc: number;
     cvrPct: number;
-    cpa: number;
-    roas: number;
     lostIsBudgetPct: number;
-    lostIsRankPct: number;
     lowSample: boolean;
     highVolatility: boolean;
-    anomalyDates: string[];
   };
   daily: Array<{
     date: string;
@@ -68,7 +75,10 @@ interface CampaignInsightResult {
     searchBudgetLostIs: number;
     searchRankLostIs: number;
   }>;
-  report: string;
+  operationHeadline: string;
+  decisionMarkdown: string;
+  aiUsed: boolean;
+  analyzedAt: string;
 }
 
 const PROFILE_OPTIONS = [
@@ -77,38 +87,95 @@ const PROFILE_OPTIONS = [
   { value: 'conservative' as const, label: '保守版' },
 ];
 
-const ACTION_COLOR: Record<string, string> = {
-  pause: 'error',
-  maintain: 'success',
-  increase_budget: 'processing',
-  decrease_budget: 'warning',
-  optimize: 'orange',
-};
-
 function money(n: number) {
   return `$${(n ?? 0).toFixed(2)}`;
 }
 
-/** 去掉套话，只留最多 3 条可执行提示 */
-function shortTips(tips: string[]): string[] {
-  return tips
-    .filter((t) => !t.includes('可基于搜索词报告') && !t.includes('信心较低'))
-    .slice(0, 3);
+function formatAnalyzedAt(iso: string) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 把简短决策 Markdown 渲成可读块（不引额外依赖） */
+function DecisionBlock({ markdown }: { markdown: string }) {
+  const lines = markdown.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return (
+    <div className="campaign-insight-decision">
+      {lines.map((line, idx) => {
+        if (line.startsWith('## ')) {
+          return (
+            <Typography.Title key={idx} level={5} style={{ margin: '0 0 8px' }}>
+              {line.replace(/^##\s*/, '')}
+            </Typography.Title>
+          );
+        }
+        if (line.startsWith('> ')) {
+          return (
+            <Typography.Paragraph key={idx} type="secondary" style={{ marginBottom: 0 }}>
+              {line.replace(/^>\s*/, '')}
+            </Typography.Paragraph>
+          );
+        }
+        if (line.startsWith('- ')) {
+          const raw = line.replace(/^-\s*/, '');
+          const m = raw.match(/\*\*(.+?)\*\*[：:]\s*(.*)/);
+          if (m) {
+            return (
+              <div key={idx} style={{ marginBottom: 4 }}>
+                <Typography.Text type="secondary">{m[1]}：</Typography.Text>{' '}
+                <Typography.Text>{m[2]}</Typography.Text>
+              </div>
+            );
+          }
+          return (
+            <div key={idx} style={{ marginBottom: 4 }}>
+              {raw}
+            </div>
+          );
+        }
+        return (
+          <div key={idx} style={{ marginBottom: 4 }}>
+            {line}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 interface Props {
   open: boolean;
   row: InsightSourceRow | null;
   onClose: () => void;
+  /** 可写时显示「一键执行」；执行改预算/暂停 */
+  canExecute?: boolean;
+  executing?: boolean;
+  onExecute?: (insight: CampaignInsightResult) => Promise<void> | void;
 }
 
 /**
- * 单系列多维分析弹窗（精简版）。规则引擎只读计算，不改预算/状态。
+ * 对齐参考图：上半按日表，下半操作建议 + AI 短决策 + 重新分析 / 一键执行。
  */
-export default function CampaignInsightModal({ open, row, onClose }: Props) {
+export default function CampaignInsightModal({
+  open,
+  row,
+  onClose,
+  canExecute = false,
+  executing = false,
+  onExecute,
+}: Props) {
   const [profile, setProfile] = useState<InsightProfile>('balanced');
   const [loading, setLoading] = useState(false);
   const [insight, setInsight] = useState<CampaignInsightResult | null>(null);
+
+  const dateRange = useMemo(() => {
+    const dates = (row?.daily ?? []).map((d) => d.date).filter(Boolean).sort();
+    if (!dates.length) return '';
+    return `${dates[0]} ~ ${dates[dates.length - 1]}`;
+  }, [row]);
 
   const runAnalyze = useCallback(async () => {
     if (!row) return;
@@ -131,6 +198,7 @@ export default function CampaignInsightModal({ open, row, onClose }: Props) {
         days,
         profile,
         fallbackBudget: row.dailyBudget ?? 0,
+        useAi: true,
       });
       if (!data.success) {
         message.error(data.message || '分析失败');
@@ -154,157 +222,169 @@ export default function CampaignInsightModal({ open, row, onClose }: Props) {
     void runAnalyze();
   }, [open, row, runAnalyze]);
 
-  const confLabel =
-    insight?.confidence === 'high' ? '高' : insight?.confidence === 'low' ? '低' : '中';
-  const tips = insight ? shortTips(insight.tips) : [];
+  const executable =
+    canExecute &&
+    insight &&
+    (insight.action === 'increase_budget' ||
+      insight.action === 'decrease_budget' ||
+      insight.action === 'pause');
 
   return (
     <Modal
-      title={row ? `广告分析 · ${row.campaignName}` : '广告分析'}
+      title={
+        <Space direction="vertical" size={0}>
+          <span>广告分析{row ? ` — ${row.campaignName}` : ''}</span>
+          {dateRange ? (
+            <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+              {dateRange}
+            </Typography.Text>
+          ) : null}
+        </Space>
+      }
       open={open}
       onCancel={onClose}
       footer={null}
-      width={720}
+      width={920}
       destroyOnClose
+      styles={{ body: { paddingTop: 12 } }}
     >
       {!row ? null : (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Space wrap>
-            <Select
-              value={profile}
-              options={PROFILE_OPTIONS}
-              style={{ width: 120 }}
-              onChange={(v) => setProfile(v)}
-            />
-            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void runAnalyze()}>
-              重新分析
-            </Button>
-          </Space>
+          <Table
+            size="small"
+            rowKey="date"
+            pagination={false}
+            scroll={{ x: 860 }}
+            locale={{ emptyText: '区间内无投放数据' }}
+            dataSource={insight?.daily ?? []}
+            loading={loading && !insight}
+            columns={[
+              { title: '日期', dataIndex: 'date', width: 100 },
+              { title: '展示', dataIndex: 'impressions', width: 64 },
+              { title: '点击', dataIndex: 'clicks', width: 56 },
+              {
+                title: '花费',
+                dataIndex: 'cost',
+                width: 72,
+                render: (v: number) => money(v),
+              },
+              { title: '订单', dataIndex: 'orderCount', width: 48 },
+              {
+                title: '佣金',
+                dataIndex: 'commission',
+                width: 72,
+                render: (v: number) => money(v),
+              },
+              {
+                title: 'ROI',
+                dataIndex: 'roi',
+                width: 56,
+                render: (v: number) => (v ?? 0).toFixed(2),
+              },
+              {
+                title: 'AvgCPC',
+                dataIndex: 'avgCpc',
+                width: 72,
+                render: (v: number) => money(v),
+              },
+              {
+                title: 'MaxCPC',
+                dataIndex: 'maxCpc',
+                width: 72,
+                render: (v: number) => money(v),
+              },
+              {
+                title: 'IS_Bgt',
+                dataIndex: 'searchBudgetLostIs',
+                width: 64,
+                render: (v: number) => `${(v ?? 0).toFixed(0)}%`,
+              },
+              {
+                title: 'IS_Rnk',
+                dataIndex: 'searchRankLostIs',
+                width: 64,
+                render: (v: number) => `${(v ?? 0).toFixed(0)}%`,
+              },
+            ]}
+          />
 
-          {insight ? (
-            <>
-              <Alert
-                type={
-                  insight.action === 'pause'
-                    ? 'error'
-                    : insight.action === 'increase_budget'
-                      ? 'info'
-                      : insight.action === 'decrease_budget'
-                        ? 'warning'
-                        : 'success'
-                }
-                showIcon
-                message={
-                  <Space wrap size={[8, 4]}>
-                    <Tag color={ACTION_COLOR[insight.action] || 'default'}>{insight.actionLabel}</Tag>
-                    <span>信心 {confLabel}</span>
-                    {insight.suggestedBudget != null && insight.budgetChangePct != null ? (
-                      <Typography.Text>
-                        预算 {money(insight.currentBudget)} →{' '}
-                        <strong>{money(insight.suggestedBudget)}</strong>（
-                        {insight.budgetChangePct >= 0 ? '+' : ''}
-                        {insight.budgetChangePct.toFixed(0)}%）
-                      </Typography.Text>
-                    ) : (
-                      <Typography.Text type="secondary">不改预算</Typography.Text>
-                    )}
-                    {insight.summary.lowSample ? <Tag>低样本</Tag> : null}
-                    {insight.summary.highVolatility ? <Tag color="orange">高波动</Tag> : null}
-                  </Space>
-                }
-                description={
-                  <div style={{ marginTop: 6 }}>
-                    <Typography.Text>
-                      {insight.reasons[0] || '暂无依据'}
-                      {insight.confidence === 'low' ? ' 建议先观察，勿大幅调预算。' : ''}
-                    </Typography.Text>
-                    {tips.length ? (
-                      <div style={{ marginTop: 6, color: 'rgba(0,0,0,0.65)' }}>
-                        {tips.map((t) => (
-                          <div key={t}>· {t}</div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                }
-              />
+          <div
+            style={{
+              border: '1px solid #f0f0f0',
+              borderRadius: 8,
+              padding: 16,
+              background: '#fafafa',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 12,
+              }}
+            >
+              <Space wrap>
+                <Typography.Text strong>操作建议</Typography.Text>
+                {insight ? (
+                  <Tag color="orange" style={{ fontSize: 14, padding: '2px 10px' }}>
+                    {insight.operationHeadline || insight.actionLabel}
+                  </Tag>
+                ) : (
+                  <Typography.Text type="secondary">分析中…</Typography.Text>
+                )}
+                {insight?.aiUsed ? <Tag color="blue">AI</Tag> : insight ? <Tag>规则</Tag> : null}
+                {insight?.analyzedAt ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    更新于 {formatAnalyzedAt(insight.analyzedAt)}
+                  </Typography.Text>
+                ) : null}
+              </Space>
 
-              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                {insight.summary.days}天｜花费 {money(insight.summary.cost)}｜佣金{' '}
-                {money(insight.summary.commission)}｜利润 {money(insight.summary.profit)}｜ROAS{' '}
-                {insight.summary.roas.toFixed(2)}｜CTR {insight.summary.ctrPct.toFixed(1)}%｜CPC{' '}
-                {money(insight.summary.cpc)}｜CVR {insight.summary.cvrPct.toFixed(2)}%｜LostIS(预算){' '}
-                {insight.summary.lostIsBudgetPct.toFixed(0)}%
+              <Space wrap>
+                <Select
+                  value={profile}
+                  options={PROFILE_OPTIONS}
+                  style={{ width: 110 }}
+                  onChange={(v) => setProfile(v)}
+                />
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={loading}
+                  onClick={() => void runAnalyze()}
+                >
+                  重新分析
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<ThunderboltOutlined />}
+                  disabled={!executable}
+                  loading={executing}
+                  onClick={() => {
+                    if (!insight || !onExecute) return;
+                    void onExecute(insight);
+                  }}
+                >
+                  一键执行
+                </Button>
+              </Space>
+            </div>
+
+            {insight ? (
+              <DecisionBlock markdown={insight.decisionMarkdown || ''} />
+            ) : (
+              <Typography.Text type="secondary">
+                {loading ? 'AI 分析中…' : '暂无分析结果，点击「重新分析」生成'}
               </Typography.Text>
+            )}
 
-              <Collapse
-                ghost
-                size="small"
-                items={[
-                  {
-                    key: 'daily',
-                    label: '按日明细（点开查看）',
-                    children: (
-                      <Table
-                        size="small"
-                        rowKey="date"
-                        pagination={false}
-                        scroll={{ x: 720 }}
-                        locale={{ emptyText: '区间内无投放数据' }}
-                        dataSource={insight.daily}
-                        columns={[
-                          { title: '日期', dataIndex: 'date', width: 100 },
-                          { title: '展示', dataIndex: 'impressions', width: 64 },
-                          { title: '点击', dataIndex: 'clicks', width: 56 },
-                          {
-                            title: '花费',
-                            dataIndex: 'cost',
-                            width: 72,
-                            render: (v: number) => money(v),
-                          },
-                          { title: '订单', dataIndex: 'orderCount', width: 48 },
-                          {
-                            title: '佣金',
-                            dataIndex: 'commission',
-                            width: 72,
-                            render: (v: number) => money(v),
-                          },
-                          {
-                            title: 'ROAS',
-                            dataIndex: 'roas',
-                            width: 56,
-                            render: (v: number) => (v ?? 0).toFixed(2),
-                          },
-                          {
-                            title: 'CPC',
-                            dataIndex: 'avgCpc',
-                            width: 64,
-                            render: (v: number) => money(v),
-                          },
-                          {
-                            title: 'IS预算',
-                            dataIndex: 'searchBudgetLostIs',
-                            width: 64,
-                            render: (v: number) => `${(v ?? 0).toFixed(0)}%`,
-                          },
-                          {
-                            title: 'IS排名',
-                            dataIndex: 'searchRankLostIs',
-                            width: 64,
-                            render: (v: number) => `${(v ?? 0).toFixed(0)}%`,
-                          },
-                        ]}
-                      />
-                    ),
-                  },
-                ]}
-              />
-            </>
-          ) : (
-            <Typography.Text type="secondary">
-              {loading ? '分析中…' : '暂无结果，点「重新分析」'}
-            </Typography.Text>
-          )}
+            {!canExecute ? (
+              <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+                当前账号无法一键改预算；可按建议在表格中手动调整。
+              </Typography.Text>
+            ) : null}
+          </div>
         </Space>
       )}
     </Modal>

@@ -15,6 +15,11 @@ import {
 } from 'class-validator';
 import { ok } from '../common/api-response';
 import { CurrentUser } from '../auth/current-user.decorator';
+import {
+  analyzeCampaignInsight,
+  type CampaignInsightDayInput,
+  type InsightProfile,
+} from '../common/campaign-insight.util';
 import { AuthUser } from '../common/ownership.util';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -121,6 +126,66 @@ class SyncCommissionPayoutDto {
   @IsOptional()
   @IsString()
   captchaCode?: string;
+}
+
+/** 单系列多维分析：只读计算，不写库、不改报表汇总 */
+class CampaignInsightDayDto {
+  @IsString()
+  date!: string;
+
+  @IsNumber()
+  impressions!: number;
+
+  @IsNumber()
+  clicks!: number;
+
+  @IsNumber()
+  cost!: number;
+
+  @IsNumber()
+  orderCount!: number;
+
+  @IsNumber()
+  commission!: number;
+
+  @IsOptional()
+  @IsNumber()
+  dailyBudget?: number;
+
+  @IsOptional()
+  @IsNumber()
+  searchBudgetLostIs?: number;
+
+  @IsOptional()
+  @IsNumber()
+  searchRankLostIs?: number;
+
+  @IsOptional()
+  @IsNumber()
+  avgCpc?: number;
+
+  @IsOptional()
+  @IsNumber()
+  maxCpc?: number;
+}
+
+class CampaignInsightDto {
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CampaignInsightDayDto)
+  days!: CampaignInsightDayDto[];
+
+  @IsOptional()
+  @IsIn(['balanced', 'aggressive', 'conservative'])
+  profile?: InsightProfile;
+
+  @IsOptional()
+  @IsNumber()
+  fallbackBudget?: number;
+
+  @IsOptional()
+  @IsNumber()
+  targetRoas?: number;
 }
 
 class CommissionPayoutQuery {
@@ -345,6 +410,26 @@ export class ReportsController {
   @Get('campaign-daily')
   async campaignDaily(@CurrentUser() user: AuthUser, @Query() q: CampaignSummaryQuery) {
     return ok(await this.reports.campaignDaily(user, this.parseCampaignQuery(q)));
+  }
+
+  /**
+   * 单系列多维分析（暂停/加预算/减预算/优化）。
+   * 纯计算：不读不写业务库表，不改动现有汇总与操作建议字段。
+   */
+  @Post('campaign-insight')
+  campaignInsight(@Body() body: CampaignInsightDto) {
+    const days = (body.days ?? []) as CampaignInsightDayInput[];
+    const thresholds =
+      body.targetRoas != null && Number.isFinite(body.targetRoas)
+        ? { targetRoas: body.targetRoas, increaseRoas: body.targetRoas }
+        : undefined;
+    return ok(
+      analyzeCampaignInsight(days, {
+        profile: body.profile ?? 'balanced',
+        fallbackBudget: body.fallbackBudget,
+        thresholds,
+      }),
+    );
   }
 
   @Get('platform-daily')

@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { EditOutlined, EyeOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined } from '@ant-design/icons';
-import { Button, Checkbox, Input, Modal, Popconfirm, Popover, Space, Table, Typography, message } from 'antd';
+import { EyeOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined } from '@ant-design/icons';
+import { Button, Checkbox, Input, Popconfirm, Popover, Space, Table, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { api, type ApiResult } from '../api/client';
 import { isEnabledCampaignStatus } from '../utils/campaign-status';
+import CampaignInsightModal from './CampaignInsightModal';
 import './CampaignExpandableTable.css';
 
 /** 主表横向滚动宽度（紧凑布局，配合固定列） */
@@ -266,213 +267,24 @@ function pct(v: number) {
   return <span className="cell-metric-warn">{(v ?? 0).toFixed(2)}%</span>;
 }
 
-function suggestionStatusClass(text: string) {
-  if (!text) return '';
-  if (text === '维持现状') return 'status-keep';
-  if (text.includes('暂停')) return 'status-pause';
-  return 'status-watch';
-}
-
 /**
- * 操作建议列：状态文案 + 编辑 + 查看（对齐参考表）
+ * 分析列：打开多维分析弹窗（只读建议，不改预算/状态）
  */
-/** 分析列：仅图标，详情在 Popover（节省横向空间） */
 function OperationAnalysisCell({ row }: { row: CampaignSummaryRow }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className="operation-analysis-cell">
-      <OperationSuggestionCell row={row} compact />
+      <Button
+        type="text"
+        size="small"
+        className="operation-view-btn"
+        icon={<EyeOutlined />}
+        aria-label="分析"
+        title={row.operationSuggestion ? `系统建议：${row.operationSuggestion}` : '多维分析'}
+        onClick={() => setOpen(true)}
+      />
+      <CampaignInsightModal open={open} row={row} onClose={() => setOpen(false)} />
     </div>
-  );
-}
-
-function OperationSuggestionCell({
-  row,
-  compact = false,
-}: {
-  row: CampaignSummaryRow;
-  compact?: boolean;
-}) {
-  const text = row.operationSuggestion || '';
-  const [editOpen, setEditOpen] = useState(false);
-  const [viewOpen, setViewOpen] = useState(false);
-  const [userNote, setUserNote] = useState('');
-  const [savedNote, setSavedNote] = useState('');
-
-  const detailContent = (
-    <div className="operation-suggestion-popover">
-      <Typography.Text strong>建议依据</Typography.Text>
-      <ul className="operation-suggestion-facts">
-        <li>
-          ROI：<strong>{row.roi.toFixed(2)}</strong>（佣金 ${row.commission.toFixed(2)} / 花费 $
-          {row.cost.toFixed(2)}）
-        </li>
-        <li>
-          订单：<strong>{row.orderCount}</strong>，MCC 点击：<strong>{row.clicks}</strong>，联盟点击：
-          <strong>{row.affiliateClicks ?? 0}</strong>
-        </li>
-        <li>系统建议：<strong>{text || '—'}</strong></li>
-        {savedNote ? <li>备注：{savedNote}</li> : null}
-      </ul>
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
-        可在表格里直接启用/暂停或改日预算（只改 Google Ads，不改历史花费与佣金数据）。
-      </Typography.Paragraph>
-    </div>
-  );
-
-  const handleSaveNote = () => {
-    setSavedNote(userNote.trim());
-    setEditOpen(false);
-  };
-
-  if (compact) {
-    return (
-      <>
-        <Popover
-          open={viewOpen}
-          onOpenChange={setViewOpen}
-          trigger="click"
-          placement="leftTop"
-          content={
-            <div>
-              {detailContent}
-              <Button
-                type="link"
-                size="small"
-                icon={<EditOutlined />}
-                onClick={() => {
-                  setUserNote(savedNote);
-                  setEditOpen(true);
-                }}
-                style={{ paddingLeft: 0, marginTop: 8 }}
-              >
-                编辑备注
-              </Button>
-            </div>
-          }
-          title={text || '操作建议'}
-        >
-          <Button
-            type="text"
-            size="small"
-            className="operation-view-btn"
-            icon={<EyeOutlined />}
-            aria-label="分析"
-          />
-        </Popover>
-        <Modal
-          title="编辑操作建议"
-          open={editOpen}
-          onOk={handleSaveNote}
-          onCancel={() => setEditOpen(false)}
-          okText="保存备注"
-          cancelText="取消"
-          destroyOnClose
-          width={400}
-        >
-          <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <div>
-              <Typography.Text type="secondary">广告系列</Typography.Text>
-              <div>{row.campaignName}</div>
-            </div>
-            <div>
-              <Typography.Text type="secondary">系统建议</Typography.Text>
-              <div>
-                <Typography.Text strong>{text || '—'}</Typography.Text>
-              </div>
-            </div>
-            <div>
-              <Typography.Text type="secondary">我的备注（仅本页会话）</Typography.Text>
-              <Input.TextArea
-                rows={3}
-                placeholder="记录复核结论，如：维持预算、下调 CPC 等"
-                value={userNote}
-                onChange={(e) => setUserNote(e.target.value)}
-              />
-            </div>
-          </Space>
-        </Modal>
-      </>
-    );
-  }
-
-  return (
-    <>
-      <div className="operation-suggestion-cell">
-        <div className="operation-suggestion-body">
-          <div className="operation-suggestion-left">
-            <div className={`operation-suggestion-status ${suggestionStatusClass(text)}`}>
-              {text || '—'}
-            </div>
-            <Button
-              type="link"
-              size="small"
-              className="operation-edit-link"
-              icon={<EditOutlined />}
-              onClick={() => {
-                setUserNote(savedNote);
-                setEditOpen(true);
-              }}
-            >
-              编辑
-            </Button>
-          </div>
-          <Popover
-            open={viewOpen}
-            onOpenChange={setViewOpen}
-            trigger="click"
-            placement="leftTop"
-            content={detailContent}
-            title="操作建议详情"
-          >
-            <Button
-              type="text"
-              size="small"
-              className="operation-view-btn"
-              icon={<EyeOutlined />}
-              aria-label="查看建议"
-            />
-          </Popover>
-        </div>
-        {savedNote ? (
-          <div className="operation-suggestion-note" title={savedNote}>
-            {savedNote}
-          </div>
-        ) : null}
-      </div>
-
-      <Modal
-        title="编辑操作建议"
-        open={editOpen}
-        onOk={handleSaveNote}
-        onCancel={() => setEditOpen(false)}
-        okText="保存备注"
-        cancelText="取消"
-        destroyOnClose
-        width={400}
-      >
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <div>
-            <Typography.Text type="secondary">广告系列</Typography.Text>
-            <div>{row.campaignName}</div>
-          </div>
-          <div>
-            <Typography.Text type="secondary">系统建议</Typography.Text>
-            <div>
-              <Typography.Text strong>{text || '—'}</Typography.Text>
-            </div>
-          </div>
-          <div>
-            <Typography.Text type="secondary">我的备注（仅本页会话）</Typography.Text>
-            <Input.TextArea
-              rows={3}
-              placeholder="记录复核结论，如：维持预算、下调 CPC 等"
-              value={userNote}
-              onChange={(e) => setUserNote(e.target.value)}
-            />
-          </div>
-        </Space>
-      </Modal>
-    </>
   );
 }
 
